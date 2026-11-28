@@ -1,0 +1,634 @@
+{
+  "schema": 1,
+  "mods": [
+    {
+      "id": "foxhole-ink-and-frontline",
+      "name": "Map Mod Foxhole: Ink and Frontline up.68",
+      "author": "Arkhitecton",
+      "source": {
+        "type": "itch",
+        "url": "https://arkhitecton.itch.io/foxhole-ink-and-frontline"
+      },
+      "tags": [
+        "map",
+        "map-mod",
+        "world-war-i"
+      ]
+    },
+    {
+      "id": "foxhole-clean-icons-essential",
+      "name": "Clean Icons Essential",
+      "author": "AshdeuzoFR",
+      "source": {
+        "type": "itch",
+        "url": "https://ashdeuzofr.itch.io/foxhole-clean-icons-essential"
+      },
+      "tags": [
+        "icons",
+        "label",
+        "user-interface"
+      ]
+    },
+    {
+      "id": "foxhole-clean-ui-essential",
+      "name": "Clean UI Essential",
+      "author": "AshdeuzoFR",
+      "source": {
+        "type": "itch",
+        "url": "https://ashdeuzofr.itch.io/foxhole-clean-ui-essential"
+      },
+      "tags": [
+        "buttons",
+        "compass",
+        "interface",
+        "upgrades",
+        "user-interface"
+      ],
+      "description": "Cleaner UI. Install the full package or only the components you want.",
+      "variants": [
+        {
+          "id": "fullpackage",
+          "name": "Full package",
+          "file": "^FULLPACKAGE\\b",
+          "description": "Every component in one file. Do not combine with the individual components.",
+          "default": true
+        },
+        {
+          "id": "actionbuttons",
+          "name": "Actionbuttons",
+          "file": "^ACTIONBUTTONS\\b"
+        },
+        {
+          "id": "aircraftsinstruments",
+          "name": "Aircraftsinstruments",
+          "file": "^AIRCRAFTSINSTRUMENTS\\b"
+        },
+        {
+          "id": "compass",
+          "name": "Compass",
+          "file": "^COMPASS\\b"
+        },
+        {
+          "id": "facibuttons",
+          "name": "Facibuttons",
+          "file": "^FACIBUTTONS\\b"
+        },
+        {
+          "id": "graduatedbars",
+          "name": "Graduatedbars",
+          "file": "^GRADUATEDBARS\\b"
+        },
+        {
+          "id": "railwayswitch",
+          "name": "Railwayswitch",
+          "file": "^RAILWAYSWITCH\\b"
+        }
+      ]
+    },
+    {
+      "id": "shit-grenade-private-throw-it-back-now",
+      "name": "Mud & Blood",
+      "author": "bIackout",
+      "source": {
+        "type": "itch",
+        "url": "https://biackout.itch.io/shit-grenade-private-throw-it-back-now"
+      },
+      "tags": [
+        "gore"
+      ]
+    },
+    {
+      "id": "warden-kkomrade",
+      "name": "Warden Kkomrade Parka",
+      "author": "bIackout",
+      "source": {
+        "type": "itch",
+        "url": "https://biackout.itch.io/warden-kkomrade"
+      },
+      "tags": []
+    },
+    {
+      "id": "boomhole",
+      "name": "Foxhole War Mod Bundle \"Boomhole\"",
+      "author": "Wulfgang",
+      "source": {
+        "type": "itch",
+        "url": "https://boomhole.itch.io/boomhole"
+      },
+      "tags": []
+    },
+    {
+      "id": "conllysoundmod",
+      "name": "Some random sound mod for Foxhole game.",
+      "author": "ConllyMod",
+      "source": {
+        "type": "itch",
+        "url": "https://conllymod.itch.io/conllysoundmod"
+      },
+      "tags": [
+        "sound-mod"
+      ]
+    },
+    {
+      "id": "foxhole-141cr-flag",
+      "name": "141CR Flags Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-141cr-flag"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-battle-bus-mod",
+      "name": "Battle Bus Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-battle-bus-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-better-container-colours",
+      "name": "Better Container Colours",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-better-container-colours"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-better-hex-colours-mod",
+      "name": "Better Hex Colours Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-better-hex-colours-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-colonial-anthem-song-mod",
+      "name": "Colonial Anthem Song Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-colonial-anthem-song-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-colonial-logi-truck-overhaul",
+      "name": "Colonial Logi Truck Overhaul Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-colonial-logi-truck-overhaul"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-jeep-flags-mod",
+      "name": "Jeep Flags Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-jeep-flags-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-map-mod-fix-for-update-61",
+      "name": "Map Mod Fix for Update 67",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-map-mod-fix-for-update-61"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-peepo-companions-mod",
+      "name": "Peepo Companions Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-peepo-companions-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-red-icons-mod",
+      "name": "Red Icons Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-red-icons-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-relic-flags-mod",
+      "name": "Relic Flags Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-relic-flags-mod"
+      },
+      "tags": [
+        "relic"
+      ]
+    },
+    {
+      "id": "foxhole-telescope-binoculars-mod",
+      "name": "Telescope Binoculars Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-telescope-binoculars-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-flak-vest-mod-by-vtakpanzer",
+      "name": "Flak vest mod (reupload : credit: vtakpanzer#7708))",
+      "author": "KoV",
+      "source": {
+        "type": "itch",
+        "url": "https://dkov.itch.io/foxhole-flak-vest-mod-by-vtakpanzer"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-maidens-battalion",
+      "name": "Maidens Battalion - Female Character Mod",
+      "author": "Drakstein",
+      "source": {
+        "type": "itch",
+        "url": "https://drakstein.itch.io/foxhole-maidens-battalion"
+      },
+      "tags": [
+        "battalion",
+        "colonial",
+        "female",
+        "foxhole-female",
+        "maidens",
+        "uniforms"
+      ]
+    },
+    {
+      "id": "foxhole-404th-flags-mod",
+      "name": "404th Flags Mod",
+      "author": "fomiezz",
+      "source": {
+        "type": "itch",
+        "url": "https://fomiezz.itch.io/foxhole-404th-flags-mod"
+      },
+      "tags": [
+        "clans",
+        "colonials"
+      ]
+    },
+    {
+      "id": "foxhole-cirno-fumo-mammon-mod",
+      "name": "Cirno Fumo Mammon",
+      "author": "Goliaten",
+      "source": {
+        "type": "itch",
+        "url": "https://goliaten.itch.io/foxhole-cirno-fumo-mammon-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-mort-gas-grenade",
+      "name": "Foxhole Mort Gas Grenade",
+      "author": "Goliaten",
+      "source": {
+        "type": "itch",
+        "url": "https://goliaten.itch.io/foxhole-mort-gas-grenade"
+      },
+      "tags": []
+    },
+    {
+      "id": "titos-foxhole-sound-mod",
+      "name": "Tito's Foxhole Sound Mod",
+      "author": "josip_tito",
+      "source": {
+        "type": "itch",
+        "url": "https://josip-tito.itch.io/titos-foxhole-sound-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-desert-warfare-juno",
+      "name": "Desert Warfare",
+      "author": "Juno",
+      "source": {
+        "type": "itch",
+        "url": "https://junohero.itch.io/foxhole-desert-warfare-juno"
+      },
+      "tags": [
+        "desert-warfare",
+        "juno"
+      ]
+    },
+    {
+      "id": "juno-ageis-forsaken-war",
+      "name": "Ageis - Forsaken War",
+      "author": "Juno",
+      "source": {
+        "type": "itch",
+        "url": "https://junohero.itch.io/juno-ageis-forsaken-war"
+      },
+      "tags": [
+        "ageis",
+        "forsaken-war",
+        "skin",
+        "texture-pack"
+      ]
+    },
+    {
+      "id": "new-order-foxhole-mod",
+      "name": "Juno : New Order",
+      "author": "Juno",
+      "source": {
+        "type": "itch",
+        "url": "https://junohero.itch.io/new-order-foxhole-mod"
+      },
+      "tags": [
+        "juno",
+        "new-order",
+        "skin-mod"
+      ]
+    },
+    {
+      "id": "improved-map-mod-kos-edit",
+      "name": "Knight's Map Mod of Science",
+      "author": "Knight of Science",
+      "source": {
+        "type": "itch",
+        "url": "https://knight-of-science.itch.io/improved-map-mod-kos-edit"
+      },
+      "tags": [
+        "map",
+        "map-mod"
+      ]
+    },
+    {
+      "id": "the-legions-of-conquest-an-empire-reforged",
+      "name": "The Legions of Conquest & An Empire Reforged | A Foxhole Reskin Mod",
+      "author": "lercas",
+      "source": {
+        "type": "itch",
+        "url": "https://lercas.itch.io/the-legions-of-conquest-an-empire-reforged"
+      },
+      "tags": []
+    },
+    {
+      "id": "smaller-mods",
+      "name": "Foxhole Mod - Smaller mods",
+      "author": "Lobardgmp",
+      "source": {
+        "type": "itch",
+        "url": "https://lobardgmp.itch.io/smaller-mods"
+      },
+      "tags": [
+        "bicycle",
+        "bike",
+        "colonial",
+        "satchel",
+        "warden"
+      ]
+    },
+    {
+      "id": "another-map-mod",
+      "name": "Another Map Mod",
+      "author": "musclecramp",
+      "source": {
+        "type": "itch",
+        "url": "https://musclecramp.itch.io/another-map-mod"
+      },
+      "tags": [
+        "low-effort",
+        "map",
+        "map-mod"
+      ]
+    },
+    {
+      "id": "foxhole-pick-a-font",
+      "name": "Foxhole pick-a-font",
+      "author": "phofers",
+      "source": {
+        "type": "itch",
+        "url": "https://phofers.itch.io/foxhole-pick-a-font"
+      },
+      "tags": [
+        "fonts",
+        "gui",
+        "visual"
+      ]
+    },
+    {
+      "id": "tacticalinfantryoverhaul",
+      "name": "Puffy's Tactical Infantry Overhaul!",
+      "author": "Puffy420blazeit",
+      "source": {
+        "type": "itch",
+        "url": "https://puffy420blazeit.itch.io/tacticalinfantryoverhaul"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-mods-pan-hammer-pan-sledgehammer-big-binoculars",
+      "name": "An assortment of silly lil' Foxhole mods",
+      "author": "Reebalt",
+      "source": {
+        "type": "itch",
+        "url": "https://reebalt.itch.io/foxhole-mods-pan-hammer-pan-sledgehammer-big-binoculars"
+      },
+      "tags": [
+        "binoculars",
+        "frying-pan",
+        "hammer",
+        "modification",
+        "silly",
+        "sledgehammer"
+      ]
+    },
+    {
+      "id": "improved-map-mod",
+      "name": "Improved Map Mod (Foxhole)",
+      "author": "Rustard",
+      "source": {
+        "type": "itch",
+        "url": "https://rustard.itch.io/improved-map-mod"
+      },
+      "tags": [
+        "map",
+        "map-mod"
+      ]
+    },
+    {
+      "id": "foxhole-icon-rework",
+      "name": "Logistic icon rework",
+      "author": "Sackaos",
+      "source": {
+        "type": "itch",
+        "url": "https://sackaos.itch.io/foxhole-icon-rework"
+      },
+      "tags": [
+        "foxholemod"
+      ]
+    },
+    {
+      "id": "eternalwinter",
+      "name": "Eternal Winter Foxhole Mod",
+      "author": "Schnuflelbunner",
+      "source": {
+        "type": "itch",
+        "url": "https://schnuflelbunner.itch.io/eternalwinter"
+      },
+      "tags": []
+    },
+    {
+      "id": "super-uber-fantastical-foxhole-sound-mod",
+      "name": "skaj's super uber-fantastical Foxhole sound mod!",
+      "author": "skaj",
+      "source": {
+        "type": "itch",
+        "url": "https://skaj999.itch.io/super-uber-fantastical-foxhole-sound-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "141-vehicle-livery-mod",
+      "name": "141CR Vehicle Livery Foxhole Mod",
+      "author": "Smoking_Gear",
+      "source": {
+        "type": "itch",
+        "url": "https://smoking-gear.itch.io/141-vehicle-livery-mod"
+      },
+      "tags": [
+        "livery",
+        "reskin",
+        "textures",
+        "vehicles"
+      ]
+    },
+    {
+      "id": "foxhole-train-whistle-mod",
+      "name": "Foxhole Train (BMS Black Bolt) Whistle Mod",
+      "author": "Smoking_Gear",
+      "source": {
+        "type": "itch",
+        "url": "https://smoking-gear.itch.io/foxhole-train-whistle-mod"
+      },
+      "tags": [
+        "trains",
+        "whistle"
+      ]
+    },
+    {
+      "id": "cmh",
+      "name": "Colonial Modded Hats",
+      "author": "Hubert",
+      "source": {
+        "type": "itch",
+        "url": "https://sthubert.itch.io/cmh"
+      },
+      "tags": [
+        "beret",
+        "brodie",
+        "hat",
+        "helmet",
+        "ranger"
+      ]
+    },
+    {
+      "id": "puffy-remaster",
+      "name": "Puffy's Tactical Infantry Overhaul Remaster",
+      "author": "Hubert",
+      "source": {
+        "type": "itch",
+        "url": "https://sthubert.itch.io/puffy-remaster"
+      },
+      "tags": [
+        "infantry"
+      ]
+    },
+    {
+      "id": "yanto-foxhole-mods",
+      "name": "Foxhole Mods",
+      "author": "Suyanto",
+      "source": {
+        "type": "itch",
+        "url": "https://suyanto.itch.io/yanto-foxhole-mods"
+      },
+      "tags": []
+    },
+    {
+      "id": "trenchkit",
+      "name": "TrenchKit",
+      "author": "Tapawingo",
+      "source": {
+        "type": "itch",
+        "url": "https://tapawingo.itch.io/trenchkit"
+      },
+      "tags": [
+        "mod-manager",
+        "tool"
+      ]
+    },
+    {
+      "id": "tehawesomestkitteh-foxhole-bobblehead-models",
+      "name": "TehAwesomestKitteh Foxhole Bobblehead Models",
+      "author": "TehAwesomestKitteh",
+      "source": {
+        "type": "itch",
+        "url": "https://tehawesomestkitteh.itch.io/tehawesomestkitteh-foxhole-bobblehead-models"
+      },
+      "tags": [
+        "3d",
+        "tehawesomestkitteh"
+      ]
+    },
+    {
+      "id": "foxhole-high-visibility",
+      "name": "Foxhole | High Visibility Medic Uniform",
+      "author": "The Great Usurper",
+      "source": {
+        "type": "itch",
+        "url": "https://the-great-usurper.itch.io/foxhole-high-visibility"
+      },
+      "tags": []
+    },
+    {
+      "id": "imported-ww2-vehicles",
+      "name": "Imported WW2 Vehicles",
+      "author": "Wolfgang.IX",
+      "source": {
+        "type": "itch",
+        "url": "https://wolfgangix.itch.io/imported-ww2-vehicles"
+      },
+      "tags": [
+        "3d",
+        "top-down",
+        "world-war-ii"
+      ]
+    },
+    {
+      "id": "spring-festival-uniform",
+      "name": "Spring Festival Uniform",
+      "author": "zhengchenggong",
+      "source": {
+        "type": "itch",
+        "url": "https://zhengchenggong.itch.io/spring-festival-uniform"
+      },
+      "tags": [
+        "uniform"
+      ]
+    }
+  ]
+}
