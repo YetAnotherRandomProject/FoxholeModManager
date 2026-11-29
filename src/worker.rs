@@ -19,6 +19,8 @@ pub enum Event {
     Media(String, Result<Vec<std::path::PathBuf>, String>),
     /// Name / author / description of a source being added (source key, info).
     SourceInfo(String, Result<crate::providers::info::SourceInfo, String>),
+    /// Info fetched at startup for a user source that had none (source key, info).
+    SourceInfoFill(String, crate::providers::info::SourceInfo),
     /// Result of the background check of the sources.
     SourceChecks(std::collections::BTreeMap<String, crate::sourcecheck::Check>),
     /// The game impact check finished: number of affected paks.

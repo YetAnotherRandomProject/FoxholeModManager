@@ -26,6 +26,7 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\FoxholeModManager.exe
+SetupIconFile=..\assets\icon.ico
 CloseApplications=yes
 RestartApplications=no
 

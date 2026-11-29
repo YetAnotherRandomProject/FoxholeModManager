@@ -87,18 +87,25 @@ pub fn parse_itch(html: &str, url: &str) -> SourceInfo {
 }
 
 /// "Foxhole: Warden Tank Flags Mod" -> "Warden Tank Flags Mod"
+/// "Clean UI - Foxhole Mod" -> "Clean UI", "| Desert Warfare" -> "Desert Warfare"
 fn strip_game_prefix(s: &str) -> String {
-    let t = s.trim();
+    let mut t: String = s.chars().filter(|c| !matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}')).collect();
+    t = t.trim().to_string();
     let lower = t.to_lowercase();
-    for p in ["foxhole:", "foxhole -", "foxhole –", "[foxhole]"] {
-        if lower.starts_with(p) {
-            let rest = t[p.len()..].trim();
-            if !rest.is_empty() {
-                return rest.to_string();
-            }
+    for p in ["foxhole:", "foxhole |", "foxhole -", "foxhole –", "[foxhole]"] {
+        if lower.starts_with(p) && !t[p.len()..].trim().is_empty() {
+            t = t[p.len()..].trim().to_string();
+            break;
         }
     }
-    t.to_string()
+    let lower = t.to_lowercase();
+    for p in [" - foxhole mod", " | foxhole mod", " - foxhole", " | foxhole", " – foxhole mod", " – foxhole"] {
+        if lower.ends_with(p) && t.len() > p.len() {
+            t = t[..t.len() - p.len()].trim().to_string();
+            break;
+        }
+    }
+    t.trim_start_matches(['|', '-', '–', ' ']).trim().to_string()
 }
 
 /// "better-hex_colours" -> "Better Hex Colours"
@@ -123,6 +130,16 @@ fn file_title(file: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleans_titles() {
+        assert_eq!(strip_game_prefix("Clean UI Essential - Foxhole Mod"), "Clean UI Essential");
+        assert_eq!(strip_game_prefix("Puffy's Overhaul! | Foxhole"), "Puffy's Overhaul!");
+        assert_eq!(strip_game_prefix("| Desert Warfare"), "Desert Warfare");
+        assert_eq!(strip_game_prefix("Foxhole | UI Label Icons"), "UI Label Icons");
+        assert_eq!(strip_game_prefix("\u{200b}Remaster\u{200b}"), "Remaster");
+        assert_eq!(strip_game_prefix("Foxhole"), "Foxhole");
+    }
 
     #[test]
     fn parses_itch_page() {

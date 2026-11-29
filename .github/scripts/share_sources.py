@@ -145,11 +145,17 @@ def is_mod_file(name: str) -> bool:
 
 
 def strip_game_prefix(s: str) -> str:
-    t = s.strip()
-    for p in ("foxhole:", "foxhole -", "foxhole –", "[foxhole]"):
+    """Same rules as strip_game_prefix in src/providers/info.rs."""
+    t = "".join(ch for ch in s if ch not in "​‌‍﻿").strip()
+    for p in ("foxhole:", "foxhole |", "foxhole -", "foxhole –", "[foxhole]"):
         if t.lower().startswith(p) and t[len(p):].strip():
-            return t[len(p):].strip()
-    return t
+            t = t[len(p):].strip()
+            break
+    for p in (" - foxhole mod", " | foxhole mod", " - foxhole", " | foxhole", " – foxhole mod", " – foxhole"):
+        if t.lower().endswith(p) and len(t) > len(p):
+            t = t[: -len(p)].strip()
+            break
+    return t.lstrip("|-– ").strip()
 
 
 def make_id(url: str, used: set) -> str:

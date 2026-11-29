@@ -272,6 +272,65 @@ impl App {
         if self.settings.check_app_update {
             self.check_app_update(false);
         }
+        self.fill_source_info();
+    }
+
+    /// Sources added before the info was fetched automatically (no author or description):
+    /// fetch their title, author and description from their page.
+    fn fill_source_info(&mut self) {
+        let todo: Vec<ModEntry> = lock(&self.shared)
+            .user_sources
+            .iter()
+            .filter(|e| !matches!(e.source, SourceRef::Local { .. }) && (e.author.is_empty() || e.description.is_empty()))
+            .cloned()
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        let settings = self.settings.clone();
+        let client = self.client.clone();
+        self.worker.spawn(t("job.source_info"), move |em| {
+            for (i, e) in todo.iter().enumerate() {
+                em.progress(Some(i as f32 / todo.len() as f32));
+                if let Ok(info) = crate::providers::info::fetch(&e.source, &settings, &client) {
+                    em.send(Event::SourceInfoFill(e.key(), info));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Ok(None)
+        });
+    }
+
+    /// Fill the missing fields of a user source. The title is replaced only when the source
+    /// never had any info (no author): it was then typed by hand or guessed from a file name.
+    fn apply_source_fill(&mut self, key: String, info: crate::providers::info::SourceInfo) {
+        let changed = {
+            let mut st = lock(&self.shared);
+            let Some(e) = st.user_sources.iter_mut().find(|e| e.key() == key) else { return };
+            let mut changed = false;
+            let new_name = (e.author.is_empty() && !info.name.is_empty() && e.name != info.name).then(|| info.name.clone());
+            if let Some(n) = &new_name {
+                e.name = n.clone();
+                changed = true;
+            }
+            if e.author.is_empty() && !info.author.is_empty() {
+                e.author = info.author;
+                changed = true;
+            }
+            if e.description.is_empty() && !info.description.is_empty() {
+                e.description = info.description;
+                changed = true;
+            }
+            if let Some(n) = new_name {
+                for m in st.mods.iter_mut().filter(|m| m.key == key) {
+                    m.name = n.clone();
+                }
+            }
+            changed
+        };
+        if changed {
+            self.save_state();
+        }
     }
 
     fn log(&mut self, msg: String, error: bool) {
@@ -454,6 +513,7 @@ impl App {
                 Event::AppUpdate(r) => self.app_update = r,
                 Event::SourceChecks(c) => self.source_checks = c,
                 Event::SourceInfo(key, r) => self.apply_source_info(key, r),
+                Event::SourceInfoFill(key, info) => self.apply_source_fill(key, info),
                 Event::Media(page, r) => {
                     let m = match r {
                         Ok(files) => Media::Ready(files),

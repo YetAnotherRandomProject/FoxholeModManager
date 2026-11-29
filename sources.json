@@ -13,7 +13,8 @@
         "map",
         "map-mod",
         "world-war-i"
-      ]
+      ],
+      "description": "A new map with a old style for foxhole!!"
     },
     {
       "id": "foxhole-clean-icons-essential",
@@ -27,7 +28,8 @@
         "icons",
         "label",
         "user-interface"
-      ]
+      ],
+      "description": "Upgrade your Foxhole interface — identify weapons, ammo, vehicles, and resources with colored icons."
     },
     {
       "id": "foxhole-clean-ui-essential",
@@ -44,7 +46,7 @@
         "upgrades",
         "user-interface"
       ],
-      "description": "Cleaner UI. Install the full package or only the components you want.",
+      "description": "Upgrade your Foxhole interface with colored buttons, compass and more.",
       "variants": [
         {
           "id": "fullpackage",
@@ -95,7 +97,8 @@
       },
       "tags": [
         "gore"
-      ]
+      ],
+      "description": "A foxhole gore mod"
     },
     {
       "id": "warden-kkomrade",
@@ -105,7 +108,8 @@
         "type": "itch",
         "url": "https://biackout.itch.io/warden-kkomrade"
       },
-      "tags": []
+      "tags": [],
+      "description": "Foxhole homoerotic mod"
     },
     {
       "id": "boomhole",
@@ -115,7 +119,8 @@
         "type": "itch",
         "url": "https://boomhole.itch.io/boomhole"
       },
-      "tags": []
+      "tags": [],
+      "description": "War sound mod"
     },
     {
       "id": "conllysoundmod",
@@ -127,7 +132,8 @@
       },
       "tags": [
         "sound-mod"
-      ]
+      ],
+      "description": "Conlly Foxhole Sound Mod"
     },
     {
       "id": "foxhole-141cr-flag",
@@ -137,7 +143,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-141cr-flag"
       },
-      "tags": []
+      "tags": [],
+      "description": "Get your 141CR regimental flags today!"
     },
     {
       "id": "foxhole-battle-bus-mod",
@@ -147,7 +154,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-battle-bus-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "This Foxhole mod lets the ingame bus finaly take on its true form, the Battle Bus!"
     },
     {
       "id": "foxhole-better-container-colours",
@@ -157,7 +165,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-better-container-colours"
       },
-      "tags": []
+      "tags": [],
+      "description": "This foxhole mod improves the clarity between all container colours, including shipping, fuel and resource containers!"
     },
     {
       "id": "foxhole-better-hex-colours-mod",
@@ -167,7 +176,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-better-hex-colours-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "This foxhole mod darkens the hex colours."
     },
     {
       "id": "foxhole-colonial-anthem-song-mod",
@@ -177,7 +187,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-colonial-anthem-song-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "This foxhole mod changes the menu and colonial home island music to a new song."
     },
     {
       "id": "foxhole-colonial-logi-truck-overhaul",
@@ -187,7 +198,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-colonial-logi-truck-overhaul"
       },
-      "tags": []
+      "tags": [],
+      "description": "A foxhole mod that improves on the base logi truck model."
     },
     {
       "id": "foxhole-jeep-flags-mod",
@@ -197,7 +209,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-jeep-flags-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "This Foxhole mod adds flags to the jeeps ingame."
     },
     {
       "id": "foxhole-map-mod-fix-for-update-61",
@@ -207,7 +220,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-map-mod-fix-for-update-61"
       },
-      "tags": []
+      "tags": [],
+      "description": "Patch mod to fix map mods in update 67 of Foxhole"
     },
     {
       "id": "foxhole-peepo-companions-mod",
@@ -217,7 +231,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-peepo-companions-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "This mod provides you with some Peepo Companions to carry you through the tough Foxhole wars."
     },
     {
       "id": "foxhole-red-icons-mod",
@@ -227,7 +242,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-red-icons-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "This mod changes either the warden or colonial map icons to be red."
     },
     {
       "id": "foxhole-relic-flags-mod",
@@ -239,7 +255,8 @@
       },
       "tags": [
         "relic"
-      ]
+      ],
+      "description": "This mod adds flags to all relic vehicles."
     },
     {
       "id": "foxhole-telescope-binoculars-mod",
@@ -249,7 +266,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-telescope-binoculars-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "This Foxhole mod makes your binoculars a telescope."
     },
     {
       "id": "foxhole-flak-vest-mod-by-vtakpanzer",
@@ -259,7 +277,8 @@
         "type": "itch",
         "url": "https://dkov.itch.io/foxhole-flak-vest-mod-by-vtakpanzer"
       },
-      "tags": []
+      "tags": [],
+      "description": "Modify the \"armor vest\" on the colonial side."
     },
     {
       "id": "foxhole-maidens-battalion",
@@ -276,7 +295,8 @@
         "foxhole-female",
         "maidens",
         "uniforms"
-      ]
+      ],
+      "description": "Foxhole mod to change appearance of female characters."
     },
     {
       "id": "foxhole-404th-flags-mod",
@@ -289,7 +309,8 @@
       "tags": [
         "clans",
         "colonials"
-      ]
+      ],
+      "description": "This mod changes all colonial flags in the game so that it contains the 404th regiment logo."
     },
     {
       "id": "foxhole-cirno-fumo-mammon-mod",
@@ -299,7 +320,8 @@
         "type": "itch",
         "url": "https://goliaten.itch.io/foxhole-cirno-fumo-mammon-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "Foxhole mod, that changes Mammon into Cirno Fumo"
     },
     {
       "id": "foxhole-mort-gas-grenade",
@@ -309,7 +331,8 @@
         "type": "itch",
         "url": "https://goliaten.itch.io/foxhole-mort-gas-grenade"
       },
-      "tags": []
+      "tags": [],
+      "description": "Foxhole mod, changes gas grenade to stinker Mort"
     },
     {
       "id": "titos-foxhole-sound-mod",
@@ -332,7 +355,8 @@
       "tags": [
         "desert-warfare",
         "juno"
-      ]
+      ],
+      "description": "A foxhole mod that changes the map to have a lot more sand :)"
     },
     {
       "id": "juno-ageis-forsaken-war",
@@ -347,7 +371,8 @@
         "forsaken-war",
         "skin",
         "texture-pack"
-      ]
+      ],
+      "description": "Foxhole skin mod for the warden faction"
     },
     {
       "id": "new-order-foxhole-mod",
@@ -361,7 +386,8 @@
         "juno",
         "new-order",
         "skin-mod"
-      ]
+      ],
+      "description": "Warhammer inspired warden skin mod. Includes awesome custom make decals for both vehicles and uniforms."
     },
     {
       "id": "improved-map-mod-kos-edit",
@@ -374,7 +400,8 @@
       "tags": [
         "map",
         "map-mod"
-      ]
+      ],
+      "description": "Edited Foxhole map mod with better terrain and road colors, topography, etc."
     },
     {
       "id": "the-legions-of-conquest-an-empire-reforged",
@@ -384,7 +411,8 @@
         "type": "itch",
         "url": "https://lercas.itch.io/the-legions-of-conquest-an-empire-reforged"
       },
-      "tags": []
+      "tags": [],
+      "description": "A skin mod I've made for the game Foxhole that changes the textures for uniforms, flags, vehicles, etc."
     },
     {
       "id": "smaller-mods",
@@ -400,7 +428,8 @@
         "colonial",
         "satchel",
         "warden"
-      ]
+      ],
+      "description": "Other mods for Foxhole"
     },
     {
       "id": "another-map-mod",
@@ -414,7 +443,8 @@
         "low-effort",
         "map",
         "map-mod"
-      ]
+      ],
+      "description": "Another Foxhole Map Mod that has no unique features."
     },
     {
       "id": "foxhole-pick-a-font",
@@ -428,7 +458,8 @@
         "fonts",
         "gui",
         "visual"
-      ]
+      ],
+      "description": "A collection of fonts to add to your Foxhole modlist"
     },
     {
       "id": "tacticalinfantryoverhaul",
@@ -438,7 +469,8 @@
         "type": "itch",
         "url": "https://puffy420blazeit.itch.io/tacticalinfantryoverhaul"
       },
-      "tags": []
+      "tags": [],
+      "description": "A Foxhole mod that will add to or replace parts of the base uniform."
     },
     {
       "id": "foxhole-mods-pan-hammer-pan-sledgehammer-big-binoculars",
@@ -455,7 +487,8 @@
         "modification",
         "silly",
         "sledgehammer"
-      ]
+      ],
+      "description": "(Pan Hammer ; Pan Sledgehammer ; Big Binoculars)"
     },
     {
       "id": "improved-map-mod",
@@ -468,7 +501,8 @@
       "tags": [
         "map",
         "map-mod"
-      ]
+      ],
+      "description": "Foxhole map mod with better terrain  and road colors, topography, etc."
     },
     {
       "id": "foxhole-icon-rework",
@@ -480,7 +514,8 @@
       },
       "tags": [
         "foxholemod"
-      ]
+      ],
+      "description": "changed icon colours and transparency to be more readable on map, aimed for logistics players"
     },
     {
       "id": "eternalwinter",
@@ -490,7 +525,8 @@
         "type": "itch",
         "url": "https://schnuflelbunner.itch.io/eternalwinter"
       },
-      "tags": []
+      "tags": [],
+      "description": "I replaced grass with snow lmao"
     },
     {
       "id": "super-uber-fantastical-foxhole-sound-mod",
@@ -500,7 +536,8 @@
         "type": "itch",
         "url": "https://skaj999.itch.io/super-uber-fantastical-foxhole-sound-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "makes Foxhole sound more cooler-er."
     },
     {
       "id": "141-vehicle-livery-mod",
@@ -515,7 +552,8 @@
         "reskin",
         "textures",
         "vehicles"
-      ]
+      ],
+      "description": "Converts the textures of some basic vehicles into a livery themed around the 141st Colonial Ranger Regiment."
     },
     {
       "id": "foxhole-train-whistle-mod",
@@ -528,7 +566,8 @@
       "tags": [
         "trains",
         "whistle"
-      ]
+      ],
+      "description": "Changes Foxhole BMS Black Bolt Train Whistle from the default airhorn to a proper Steam Whistle."
     },
     {
       "id": "cmh",
@@ -544,7 +583,8 @@
         "hat",
         "helmet",
         "ranger"
-      ]
+      ],
+      "description": "Helmets Mods"
     },
     {
       "id": "puffy-remaster",
@@ -556,7 +596,8 @@
       },
       "tags": [
         "infantry"
-      ]
+      ],
+      "description": "Mod Foxhole"
     },
     {
       "id": "yanto-foxhole-mods",
@@ -570,13 +611,14 @@
     },
     {
       "id": "foxhole-high-visibility",
-      "name": "Foxhole | High Visibility Medic Uniform",
+      "name": "High Visibility Medic Uniform",
       "author": "The Great Usurper",
       "source": {
         "type": "itch",
         "url": "https://the-great-usurper.itch.io/foxhole-high-visibility"
       },
-      "tags": []
+      "tags": [],
+      "description": "Foxhole mod to make the medic uniform stand out more"
     },
     {
       "id": "imported-ww2-vehicles",
@@ -590,7 +632,8 @@
         "3d",
         "top-down",
         "world-war-ii"
-      ]
+      ],
+      "description": "Imported vehicles from far away land, Foxhole Mods"
     },
     {
       "id": "spring-festival-uniform",
@@ -602,7 +645,8 @@
       },
       "tags": [
         "uniform"
-      ]
+      ],
+      "description": "foxhole mods"
     },
     {
       "id": "foxhole-advanced-bars",
@@ -626,7 +670,8 @@
         "type": "itch",
         "url": "https://wowitsafox.itch.io/foxhole-anthem-flags"
       },
-      "tags": []
+      "tags": [],
+      "description": "Replace the old flags with the new flags from the Colonial and Warden anthems!"
     },
     {
       "id": "chadblue-simplered-ui",
@@ -649,7 +694,8 @@
       },
       "tags": [
         "no generative ai was used"
-      ]
+      ],
+      "description": "Adds an arrow to the back of the rail switch sign"
     },
     {
       "id": "foxhole-lts-direction-indicator",
@@ -661,7 +707,8 @@
       },
       "tags": [
         "no generative ai was used"
-      ]
+      ],
+      "description": "Adds visual indicators to show the input and output connections of the LTS"
     },
     {
       "id": "advanced-compass",
@@ -675,7 +722,8 @@
         "azimuth",
         "compass",
         "user interface (ui)"
-      ]
+      ],
+      "description": "Add azimuth and hour to the compass"
     },
     {
       "id": "foxhole-road-center-lines",
@@ -688,11 +736,12 @@
       "tags": [
         "accessibility",
         "textures"
-      ]
+      ],
+      "description": "A texture edit that adds centerlines to most roads. (Updated from  dog132's! Check their work out!)"
     },
     {
       "id": "foxhole-ui-label-icons",
-      "name": "Foxhole | UI Label Icons",
+      "name": "UI Label Icons",
       "author": "Sentsu",
       "source": {
         "type": "itch",
@@ -703,7 +752,8 @@
         "label",
         "mod",
         "user interface (ui)"
-      ]
+      ],
+      "description": "Mod for the game Foxhole to have colored items, weapons and vehicles named with their caliber"
     },
     {
       "id": "foxhole-tank-flags",
@@ -713,7 +763,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-tank-flags"
       },
-      "tags": []
+      "tags": [],
+      "description": "Come get your tanks with flags today!"
     },
     {
       "id": "foxhole-warden-tank-flags-mod",
@@ -723,7 +774,8 @@
         "type": "itch",
         "url": "https://danetello.itch.io/foxhole-warden-tank-flags-mod"
       },
-      "tags": []
+      "tags": [],
+      "description": "Come get your tanks with flags today!"
     },
     {
       "id": "text-small-pad-labels",
