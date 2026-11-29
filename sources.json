@@ -603,6 +603,140 @@
       "tags": [
         "uniform"
       ]
+    },
+    {
+      "id": "foxhole-advanced-bars",
+      "name": "Advanced Bars (Fuel and Stamina)",
+      "author": "DustAve",
+      "description": "Акелла: Теперь и на Русском!",
+      "source": {
+        "type": "itch",
+        "url": "https://dustave.itch.io/foxhole-advanced-bars"
+      },
+      "tags": [
+        "bars",
+        "user interface (ui)"
+      ]
+    },
+    {
+      "id": "foxhole-anthem-flags",
+      "name": "Foxhole anthem flags",
+      "author": "Foxy ♥",
+      "source": {
+        "type": "itch",
+        "url": "https://wowitsafox.itch.io/foxhole-anthem-flags"
+      },
+      "tags": []
+    },
+    {
+      "id": "chadblue-simplered-ui",
+      "name": "ChadBlue-SimpleRed foxhole UI",
+      "author": "Ceeps",
+      "description": "Changes UI colors for visibility",
+      "source": {
+        "type": "itch",
+        "url": "https://ceeps.itch.io/chadblue-simplered-ui"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-better-rail-switch-sign",
+      "name": "Better Rail Switch Sign",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-better-rail-switch-sign"
+      },
+      "tags": [
+        "no generative ai was used"
+      ]
+    },
+    {
+      "id": "foxhole-lts-direction-indicator",
+      "name": "LTS Direction Indicator",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-lts-direction-indicator"
+      },
+      "tags": [
+        "no generative ai was used"
+      ]
+    },
+    {
+      "id": "advanced-compass",
+      "name": "Advanced compass",
+      "author": "Hubert",
+      "source": {
+        "type": "itch",
+        "url": "https://sthubert.itch.io/advanced-compass"
+      },
+      "tags": [
+        "azimuth",
+        "compass",
+        "user interface (ui)"
+      ]
+    },
+    {
+      "id": "foxhole-road-center-lines",
+      "name": "Road Center Lines",
+      "author": "FudgelFox",
+      "source": {
+        "type": "itch",
+        "url": "https://fudgelfox.itch.io/foxhole-road-center-lines"
+      },
+      "tags": [
+        "accessibility",
+        "textures"
+      ]
+    },
+    {
+      "id": "foxhole-ui-label-icons",
+      "name": "Foxhole | UI Label Icons",
+      "author": "Sentsu",
+      "source": {
+        "type": "itch",
+        "url": "https://sentsu.itch.io/foxhole-ui-label-icons"
+      },
+      "tags": [
+        "icons",
+        "label",
+        "mod",
+        "user interface (ui)"
+      ]
+    },
+    {
+      "id": "foxhole-tank-flags",
+      "name": "Colonial Tank Flags Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-tank-flags"
+      },
+      "tags": []
+    },
+    {
+      "id": "foxhole-warden-tank-flags-mod",
+      "name": "Warden Tank Flags Mod",
+      "author": "Danetello",
+      "source": {
+        "type": "itch",
+        "url": "https://danetello.itch.io/foxhole-warden-tank-flags-mod"
+      },
+      "tags": []
+    },
+    {
+      "id": "text-small-pad-labels",
+      "name": "Text Small Pad Labels",
+      "author": "mreboy",
+      "description": "A mod that labels all Small Assembly pads with readable text",
+      "source": {
+        "type": "itch",
+        "url": "https://mreboy.itch.io/text-small-pad-labels"
+      },
+      "tags": [
+        "no generative ai was used"
+      ]
     }
   ]
 }
