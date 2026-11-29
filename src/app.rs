@@ -41,6 +41,11 @@ struct InstallDialog {
     replaces: Option<String>,
 }
 
+/// "Share my sources": the user's sources the main list does not know yet; checked = shared.
+struct ShareDialog {
+    selected: HashSet<String>,
+}
+
 struct LinkDialog {
     key: String,
     mod_name: String,
@@ -145,6 +150,7 @@ pub struct App {
     install: Option<InstallDialog>,
     add_source: Option<AddSourceDialog>,
     link: Option<LinkDialog>,
+    share: Option<ShareDialog>,
     confirm: Option<(String, Action)>,
     app_update: Option<AppRelease>,
     /// Selected rows of "My mods" (several with Ctrl / Shift + click).
@@ -222,6 +228,7 @@ impl App {
             install: None,
             add_source: None,
             link: None,
+            share: None,
             confirm: None,
             app_update: None,
             mods_sel: vec![],
@@ -2306,6 +2313,17 @@ impl App {
             });
 
             ui.add_space(12.0);
+            ui.heading(t("settings.share"));
+            ui.label(theme::weak(t("settings.share_hint")));
+            let shareable = self.shareable_sources();
+            if ui
+                .add_enabled(!shareable.is_empty(), egui::Button::new(tf("btn.share_sources", &[("n", &shareable.len())])))
+                .clicked()
+            {
+                self.share = Some(ShareDialog { selected: shareable.iter().map(|e| e.key()).collect() });
+            }
+
+            ui.add_space(12.0);
             ui.heading(t("settings.about"));
             ui.horizontal(|ui| {
                 ui.label(format!("Foxhole Mod Manager v{}", env!("CARGO_PKG_VERSION")));
@@ -2697,6 +2715,100 @@ impl App {
         }
     }
 
+    /// Sources added by the user that the source lists do not know, and that can be shared
+    /// (local files are not: their path is private and useless to others).
+    fn shareable_sources(&self) -> Vec<ModEntry> {
+        let known: HashSet<String> = self.catalog.iter().map(|e| e.key()).collect();
+        lock(&self.shared)
+            .user_sources
+            .iter()
+            .filter(|e| !known.contains(&e.key()) && !matches!(e.source, SourceRef::Local { .. }))
+            .cloned()
+            .collect()
+    }
+
+    fn share_window(&mut self, ctx: &egui::Context) {
+        if self.share.is_none() {
+            return;
+        }
+        let sources = self.shareable_sources();
+        let Some(d) = &mut self.share else { return };
+        let mut open = true;
+        let mut submit = false;
+        let mut cancel = false;
+        egui::Window::new(t("share.title"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(620.0)
+            .show(ctx, |ui| {
+                ui.label(t("share.hint"));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for e in &sources {
+                        let key = e.key();
+                        let on = d.selected.contains(&key);
+                        ui.horizontal(|ui| {
+                            if theme::toggle(ui, on, "").clicked() {
+                                if on {
+                                    d.selected.remove(&key);
+                                } else {
+                                    d.selected.insert(key.clone());
+                                }
+                            }
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(theme::semibold(&e.name, 14.5));
+                                    if !e.author.is_empty() {
+                                        ui.label(theme::weak(tf("browse.by", &[("author", &e.author)])));
+                                    }
+                                    if !matches!(e.source, SourceRef::Itch { .. }) {
+                                        theme::chip(ui, &t("share.manual_review"), theme::TEXT_WEAK)
+                                            .on_hover_text(t("share.manual_review_hint"));
+                                    }
+                                });
+                                ui.label(theme::weak(share_url(&e.source)).small());
+                            });
+                        });
+                        ui.add_space(2.0);
+                    }
+                });
+                ui.separator();
+                ui.label(theme::weak(t("share.how")).small());
+                let n = d.selected.len();
+                if n > SHARE_MAX {
+                    ui.label(RichText::new(tf("share.too_many", &[("n", &SHARE_MAX)])).color(theme::WARN));
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            (1..=SHARE_MAX).contains(&n),
+                            egui::Button::new(theme::semibold(tf("btn.share_open_issue", &[("n", &n)]), 14.5).color(Color32::from_rgb(0x1a, 0x12, 0x05)))
+                                .fill(theme::ACCENT),
+                        )
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                    if ui.button(t("btn.cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if submit {
+            let chosen: Vec<ModEntry> = sources.into_iter().filter(|e| d.selected.contains(&e.key())).collect();
+            self.share = None;
+            match share_issue_url(&chosen) {
+                Ok(url) => {
+                    self.log(t("msg.share_opened"), false);
+                    self.actions.push(Action::OpenUrl(url));
+                }
+                Err(e) => self.log(format!("{e:#}"), true),
+            }
+        } else if !open || cancel {
+            self.share = None;
+        }
+    }
+
     fn confirm_window(&mut self, ctx: &egui::Context) {
         let Some((text, _)) = &self.confirm else { return };
         let text = text.clone();
@@ -2776,6 +2888,7 @@ impl eframe::App for App {
         self.install_window(&ctx);
         self.add_source_window(&ctx);
         self.link_window(&ctx);
+        self.share_window(&ctx);
         self.confirm_window(&ctx);
         self.conflicts_window(&ctx);
         self.lightbox_window(&ctx);
@@ -2940,6 +3053,45 @@ impl AssetNode {
     }
 }
 
+/// At most this many sources per issue (the GitHub action processes no more).
+const SHARE_MAX: usize = 25;
+
+/// Public address of a source, as written in the issue.
+fn share_url(s: &SourceRef) -> String {
+    match s {
+        SourceRef::Itch { url } | SourceRef::Url { url } => url.clone(),
+        SourceRef::Github { repo, .. } => format!("https://github.com/{repo}"),
+        SourceRef::Local { .. } => String::new(),
+    }
+}
+
+/// "New issue" page of the project, pre-filled with the sources to share. The marker and
+/// the JSON block are read by .github/workflows/share-sources.yml.
+fn share_issue_url(sources: &[ModEntry]) -> anyhow::Result<String> {
+    let cell = |s: &str| s.replace('|', "/").replace(['\n', '\r'], " ");
+    let mut body = String::from("<!-- fmm-share-sources v1 -->\n");
+    body.push_str(&t("share.issue_intro"));
+    body.push_str("\n\n| Mod | Author | Page |\n|---|---|---|\n");
+    for e in sources {
+        body.push_str(&format!("| {} | {} | {} |\n", cell(&e.name), cell(&e.author), share_url(&e.source)));
+    }
+    let data = serde_json::json!({
+        "sources": sources
+            .iter()
+            .map(|e| serde_json::json!({ "url": share_url(&e.source), "name": e.name, "author": e.author }))
+            .collect::<Vec<_>>()
+    });
+    body.push_str(&format!(
+        "\n<details><summary>Data for the bot</summary>\n\n```json\n{}\n```\n</details>\n\n_Foxhole Mod Manager v{}_\n",
+        serde_json::to_string(&data)?,
+        env!("CARGO_PKG_VERSION")
+    ));
+    let title = format!("[Sources] {}", sources.iter().map(|e| e.name.as_str()).take(3).collect::<Vec<_>>().join(", "));
+    let base = format!("https://github.com/{}/{}/issues/new", crate::config::REPO_OWNER, crate::config::REPO_NAME);
+    let url = reqwest::Url::parse_with_params(&base, &[("title", title.as_str()), ("body", body.as_str())])?;
+    Ok(url.to_string())
+}
+
 /// `file://` URI for egui's image loader: `file:///C:/dir/x.png` on Windows, `file:///dir/x.png` elsewhere.
 fn file_uri(p: &std::path::Path) -> String {
     let s = p.display().to_string().replace('\\', "/");
@@ -3065,4 +3217,38 @@ fn click_modifiers(ui: &egui::Ui) -> egui::Modifiers {
             })
             .unwrap_or(i.modifiers)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_issue_has_marker_and_json() {
+        let e = |name: &str, source: SourceRef| ModEntry {
+            id: String::new(),
+            name: name.into(),
+            author: "A | B".into(),
+            description: String::new(),
+            source,
+            tags: vec![],
+            variants: vec![],
+            user: true,
+        };
+        let url = share_issue_url(&[
+            e("Kos Edit", SourceRef::Itch { url: "https://knight-of-science.itch.io/wolfgang-ix-map-mod-kos-edit".into() }),
+            e("Repo", SourceRef::Github { repo: "someone/repo".into(), assets: None }),
+        ])
+        .unwrap();
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        let body: String = parsed.query_pairs().find(|(k, _)| k == "body").unwrap().1.into_owned();
+        assert!(body.starts_with("<!-- fmm-share-sources v1 -->"));
+        let json = body.split("```json\n").nth(1).unwrap().split("\n```").next().unwrap();
+        let v: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(v["sources"][1]["url"], "https://github.com/someone/repo");
+        assert!(body.contains("| A / B |"));
+        if let Ok(out) = std::env::var("FMM_SHARE_BODY_OUT") {
+            std::fs::write(out, &body).unwrap();
+        }
+    }
 }

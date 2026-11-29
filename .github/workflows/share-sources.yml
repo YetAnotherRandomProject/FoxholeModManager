@@ -1,0 +1,67 @@
+name: Share sources
+
+# Issues opened from the app ("Settings > Share my sources") contain the marker
+# `fmm-share-sources` and a JSON list of sources. Valid itch.io Foxhole mods are added
+# to sources.json, with the person who shared them as co-author of the commit.
+# Everything else is left for a maintainer to review.
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: share-sources
+  cancel-in-progress: false
+
+jobs:
+  add:
+    if: contains(github.event.issue.body, 'fmm-share-sources')
+    runs-on: ubuntu-latest
+    env:
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check and add the sources
+        id: add
+        # the issue content only reaches the script through environment variables,
+        # never through the shell command line
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_USER: ${{ github.event.issue.user.login }}
+          ISSUE_USER_ID: ${{ github.event.issue.user.id }}
+        run: python .github/scripts/share_sources.py
+
+      - name: Commit the new sources
+        if: steps.add.outputs.added != '0'
+        run: |
+          python3 -c "import json; d=json.load(open('sources.json')); assert d['schema']==1"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sources.json
+          git commit -F "$RUNNER_TEMP/commit-message.txt"
+          git push origin HEAD:main
+
+      - name: Report on the issue
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/report.md" ]; then
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/report.md"
+          fi
+          if [ "$(cat "$RUNNER_TEMP/close" 2>/dev/null)" = "yes" ]; then
+            gh issue close "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --reason completed
+          else
+            gh label create needs-review --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "Needs a maintainer" --force
+            gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-review
+          fi

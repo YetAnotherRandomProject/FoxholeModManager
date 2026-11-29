@@ -1,0 +1,5 @@
+# Sources that must never be added automatically to sources.json (one URL per line).
+# Other mod managers are not promoted by this one.
+https://tapawingo.itch.io/trenchkit
+# Not a game mod (3D model files only)
+https://tehawesomestkitteh.itch.io/tehawesomestkitteh-foxhole-bobblehead-models
