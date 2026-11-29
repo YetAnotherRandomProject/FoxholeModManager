@@ -15,6 +15,8 @@ pub enum Event {
     Catalog(Vec<ModEntry>, Vec<String>),
     Release(String, Result<Release, String>),
     AppUpdate(Option<AppRelease>),
+    /// Presentation images of a mod page were downloaded (page url, local files).
+    Media(String, Result<Vec<std::path::PathBuf>, String>),
     /// The game impact check finished: number of affected paks.
     Impact(usize),
     /// The app must close (self-update started).

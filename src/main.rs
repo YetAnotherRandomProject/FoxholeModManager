@@ -7,11 +7,13 @@ mod game;
 mod http;
 mod i18n;
 mod manager;
+mod media;
 mod pak;
 mod providers;
 mod registry;
 mod selfupdate;
 mod state;
+mod theme;
 mod variants;
 mod worker;
 
@@ -38,8 +40,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Foxhole Mod Manager")
-            .with_inner_size([980.0, 680.0])
-            .with_min_inner_size([640.0, 420.0]),
+            .with_inner_size([1240.0, 780.0])
+            .with_min_inner_size([820.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native(

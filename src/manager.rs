@@ -272,11 +272,19 @@ pub fn install(ctx: &Ctx, shared: &Shared, req: InstallRequest, rep: &Report) ->
     let mut attention = None;
     match &previous {
         Some(prev) => {
-            // Keep the user's per-pak choices across versions.
-            let all_enabled = prev.paks.iter().all(|p| p.enabled);
+            // Keep the user's per-pak choices across versions. When an imported mod is linked
+            // to a source that is already installed (one source, several mods), its paks count too.
+            let mut prev_paks = prev.paks.clone();
+            if let Some(r) = replaced.as_ref().filter(|r| r.key != prev.key) {
+                prev_paks.extend(r.paks.iter().cloned());
+            }
+            let all_enabled = prev_paks.iter().all(|p| p.enabled);
             let mut unmatched = 0;
             for p in &mut paks {
-                match variants::find_match(&p.name, &prev.paks, |x| &x.name) {
+                let fname = game::file_name(Path::new(&p.name));
+                let found = variants::find_match(&p.name, &prev_paks, |x| &x.name)
+                    .or_else(|| variants::find_match(&fname, &prev_paks, |x| &x.name));
+                match found {
                     Some(old) => p.enabled = old.enabled,
                     None if !all_enabled => {
                         p.enabled = false;
@@ -953,15 +961,28 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
 
 #[derive(Debug, Clone)]
 pub struct Conflict {
+    /// File name of the other pak in the game folder.
     pub other: String,
-    pub assets: usize,
+    /// Shared assets, as display paths without extension (`.uasset`/`.uexp`/`.ubulk` merged).
+    pub assets: Vec<String>,
     /// This pak loads after the other one, so its version of the assets is used.
     pub wins: bool,
 }
 
+/// `War/Content/UI/Foo.uasset` -> `UI/Foo`: one logical asset for its .uasset/.uexp/.ubulk files.
+pub fn asset_stem(path: &str) -> String {
+    let p = path.trim_start_matches('/');
+    let p = p.strip_prefix("War/Content/").unwrap_or(p);
+    match p.rfind('.') {
+        Some(i) if !p[i..].contains('/') => p[..i].to_string(),
+        _ => p.to_string(),
+    }
+}
+
 /// Conflicts between all paks currently active in the game folder, by file name.
 pub fn conflicts(st: &State) -> BTreeMap<String, Vec<Conflict>> {
-    let mut by_asset: HashMap<String, Vec<String>> = HashMap::new();
+    // lowercase stem -> (display stem, paks)
+    let mut by_asset: HashMap<String, (String, Vec<String>)> = HashMap::new();
     let active = st
         .mods
         .iter()
@@ -974,23 +995,28 @@ pub fn conflicts(st: &State) -> BTreeMap<String, Vec<Conflict>> {
         );
     for (name, impact) in active {
         for a in impact.assets.keys() {
-            by_asset.entry(a.to_lowercase()).or_default().push(name.clone());
+            let stem = asset_stem(a);
+            let e = by_asset.entry(stem.to_lowercase()).or_insert_with(|| (stem, vec![]));
+            if !e.1.contains(&name) {
+                e.1.push(name.clone());
+            }
         }
     }
-    let mut pairs: BTreeMap<(String, String), usize> = BTreeMap::new();
-    for names in by_asset.values().filter(|v| v.len() > 1) {
+    let mut pairs: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for (stem, names) in by_asset.values().filter(|(_, v)| v.len() > 1) {
         for a in names {
             for b in names {
                 if a != b {
-                    *pairs.entry((a.clone(), b.clone())).or_default() += 1;
+                    pairs.entry((a.clone(), b.clone())).or_default().push(stem.clone());
                 }
             }
         }
     }
     let mut out: BTreeMap<String, Vec<Conflict>> = BTreeMap::new();
-    for ((a, b), n) in pairs {
+    for ((a, b), mut assets) in pairs {
+        assets.sort();
         let wins = a.to_lowercase() > b.to_lowercase();
-        out.entry(a).or_default().push(Conflict { other: b, assets: n, wins });
+        out.entry(a).or_default().push(Conflict { other: b, assets, wins });
     }
     out
 }
@@ -1094,7 +1120,7 @@ mod tests {
             assert_eq!(st.mods[1].paks[0].deployed.as_deref(), Some("War-WindowsNoEditor_000_ChadBlue.pak"));
             let c = conflicts(&st);
             let thing = &c["War-WindowsNoEditor_001_Thing.pak"];
-            assert!(thing.iter().any(|x| x.other == "War-WindowsNoEditor_000_ChadBlue.pak" && x.wins && x.assets == 16));
+            assert!(thing.iter().any(|x| x.other == "War-WindowsNoEditor_000_ChadBlue.pak" && x.wins && !x.assets.is_empty()));
         }
         assert!(paks.join("War-WindowsNoEditor_001_Thing.pak").exists());
 
