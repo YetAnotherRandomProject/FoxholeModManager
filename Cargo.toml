@@ -1,6 +1,6 @@
 [package]
 name = "FoxholeModManager"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Native mod manager for Foxhole graphical mods (.pak)"
 repository = "https://github.com/YetAnotherRandomProject/FoxholeModManager"
@@ -12,6 +12,7 @@ directories = "6.0.0"
 eframe = "0.37.0"
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false, features = ["file", "image", "gif", "webp"] }
+flate2 = "1"
 hex = "0.4.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 once_cell = "1.21.4"
@@ -20,6 +21,7 @@ regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "cookies", "rustls", "form"] }
 rfd = "0.18.0"
 semver = "1.0.28"
+texture2ddecoder = "0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 zip = "9.9.0"

@@ -14,6 +14,7 @@ use std::path::Path;
 
 const PAK_MAGIC: u32 = 0x5A6F_12E1;
 const MAX_INDEX_SIZE: u64 = 512 * 1024 * 1024;
+const MAX_ENTRY_SIZE: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct PakEntry {
@@ -22,6 +23,13 @@ pub struct PakEntry {
     pub size: u64,
     pub uncompressed_size: u64,
     pub sha1: [u8; 20],
+    /// Where the entry record (followed by the data) starts in the pak file.
+    pub offset: u64,
+    /// 0 = stored, otherwise compression method (see `PakIndex::compression`).
+    pub compression: u32,
+    /// Compressed blocks: (start, end) offsets, relative to `offset` for pak v5+.
+    pub blocks: Vec<(u64, u64)>,
+    pub encrypted: bool,
 }
 
 impl PakEntry {
@@ -42,6 +50,9 @@ pub struct PakIndex {
     pub version: u32,
     pub mount_point: String,
     pub entries: Vec<PakEntry>,
+    /// Compression method names of the footer (v8+), method `n` = `compression[n - 1]`.
+    pub compression: Vec<String>,
+    compression_u8: bool,
 }
 
 impl PakIndex {
@@ -97,6 +108,14 @@ pub fn read_index(path: &Path) -> Result<PakIndex> {
     }
     // v8 with 4 compression names stores the compression method as u8 in entries ("v8A").
     let compression_u8 = version == 8 && compression_names == 4;
+    let names_start = pos + 44;
+    let compression: Vec<String> = (0..compression_names)
+        .map(|k| {
+            let raw = &tail[names_start + k * 32..names_start + (k + 1) * 32];
+            let end = raw.iter().position(|&b| b == 0).unwrap_or(32);
+            String::from_utf8_lossy(&raw[..end]).into_owned()
+        })
+        .collect();
 
     r.seek(SeekFrom::Start(index_offset))?;
     let mut buf = vec![0u8; index_size as usize];
@@ -112,7 +131,7 @@ pub fn read_index(path: &Path) -> Result<PakIndex> {
     let mut entries = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let name = c.fstring()?;
-        let _offset = c.u64()?;
+        let offset = c.u64()?;
         let size = c.u64()?;
         let uncompressed_size = c.u64()?;
         let compression = if compression_u8 { c.u8()? as u32 } else { c.u32()? };
@@ -121,12 +140,19 @@ pub fn read_index(path: &Path) -> Result<PakIndex> {
         }
         let mut sha1 = [0u8; 20];
         sha1.copy_from_slice(c.take(20)?);
+        let mut blocks = Vec::new();
+        let mut encrypted = false;
         if version >= 3 {
             if compression != 0 {
-                let blocks = c.u32()?;
-                c.take(blocks as usize * 16)?;
+                let n = c.u32()?;
+                if n as usize > buf.len() {
+                    bail!("corrupt pak block count");
+                }
+                for _ in 0..n {
+                    blocks.push((c.u64()?, c.u64()?));
+                }
             }
-            c.u8()?; // encrypted flag
+            encrypted = c.u8()? != 0;
             c.u32()?; // compression block size
         }
         entries.push(PakEntry {
@@ -134,13 +160,85 @@ pub fn read_index(path: &Path) -> Result<PakIndex> {
             size,
             uncompressed_size,
             sha1,
+            offset,
+            compression,
+            blocks,
+            encrypted,
         });
     }
     Ok(PakIndex {
         version,
         mount_point,
         entries,
+        compression,
+        compression_u8,
     })
+}
+
+impl PakIndex {
+    pub fn find(&self, path: &str) -> Option<&PakEntry> {
+        self.entries.iter().find(|e| e.path.eq_ignore_ascii_case(path))
+    }
+
+    /// Size of the entry record written before the data of each entry.
+    fn record_size(&self, e: &PakEntry) -> u64 {
+        let mut n = 8 + 8 + 8 + if self.compression_u8 { 1 } else { 4 } + 20;
+        if self.version == 1 {
+            n += 8;
+        }
+        if self.version >= 3 {
+            if e.compression != 0 {
+                n += 4 + 16 * e.blocks.len() as u64;
+            }
+            n += 1 + 4;
+        }
+        n
+    }
+
+    fn method_name(&self, method: u32) -> String {
+        if self.version >= 8 {
+            self.compression.get(method as usize - 1).cloned().unwrap_or_default()
+        } else {
+            match method {
+                1 => "Zlib".into(),
+                2 => "Gzip".into(),
+                _ => format!("method {method}"),
+            }
+        }
+    }
+
+    /// Read (and decompress) the content of an entry.
+    pub fn read(&self, file: &Path, e: &PakEntry) -> Result<Vec<u8>> {
+        if e.encrypted {
+            bail!("{} is encrypted", e.path);
+        }
+        if e.uncompressed_size > MAX_ENTRY_SIZE || e.size > MAX_ENTRY_SIZE {
+            bail!("{} is too large", e.path);
+        }
+        let mut f = BufReader::new(File::open(file)?);
+        if e.compression == 0 {
+            f.seek(SeekFrom::Start(e.offset + self.record_size(e)))?;
+            let mut out = vec![0u8; e.size as usize];
+            f.read_exact(&mut out)?;
+            return Ok(out);
+        }
+        let method = self.method_name(e.compression);
+        if !method.eq_ignore_ascii_case("zlib") {
+            bail!("{}: unsupported compression {method}", e.path);
+        }
+        let base = if self.version >= 5 { e.offset } else { 0 };
+        let mut out = Vec::with_capacity(e.uncompressed_size as usize);
+        for &(start, end) in &e.blocks {
+            if end < start || end - start > MAX_ENTRY_SIZE {
+                bail!("{}: corrupt compressed block", e.path);
+            }
+            f.seek(SeekFrom::Start(base + start))?;
+            let mut block = vec![0u8; (end - start) as usize];
+            f.read_exact(&mut block)?;
+            flate2::read::ZlibDecoder::new(&block[..]).read_to_end(&mut out)?;
+        }
+        Ok(out)
+    }
 }
 
 /// `../../../` is the usual mount point (engine root); strip it so paths compare across paks.

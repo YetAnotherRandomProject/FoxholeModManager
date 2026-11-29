@@ -54,12 +54,18 @@ pub struct Paths {
 
 impl Paths {
     pub fn new() -> Result<Self> {
-        let dirs = ProjectDirs::from("io.github", "YetAnotherRandomProject", "FoxholeModManager")
-            .context("cannot determine user directories")?;
-        let p = Self {
-            config_dir: dirs.config_dir().to_path_buf(),
-            data_dir: dirs.data_dir().to_path_buf(),
-            cache_dir: dirs.cache_dir().to_path_buf(),
+        // `FMM_HOME` keeps everything in one folder (portable use, tests).
+        let p = if let Some(home) = std::env::var_os("FMM_HOME") {
+            let home = PathBuf::from(home);
+            Self { config_dir: home.join("config"), data_dir: home.join("data"), cache_dir: home.join("cache") }
+        } else {
+            let dirs = ProjectDirs::from("io.github", "YetAnotherRandomProject", "FoxholeModManager")
+                .context("cannot determine user directories")?;
+            Self {
+                config_dir: dirs.config_dir().to_path_buf(),
+                data_dir: dirs.data_dir().to_path_buf(),
+                cache_dir: dirs.cache_dir().to_path_buf(),
+            }
         };
         for d in [&p.config_dir, &p.data_dir, &p.cache_dir] {
             std::fs::create_dir_all(d)?;

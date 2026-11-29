@@ -1,6 +1,7 @@
 //! Source providers: list the downloadable files of a mod and download them.
 
 pub mod github;
+pub mod info;
 mod itch;
 mod local;
 mod url;
@@ -84,7 +85,50 @@ pub fn human_size(b: u64) -> String {
 }
 
 /// Only these file types can contain mods we know how to install.
+/// A `.pak` file (at any depth of an archive). The game only loads paks named
+/// `War-WindowsNoEditor_*.pak`, but the manager gives that name to every pak it deploys,
+/// so paks shipped as `UI_Label_Items_v7.1.pak` work too.
+pub fn is_pak_name(name: &str) -> bool {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name).to_lowercase();
+    file.ends_with(".pak") && file.len() > 4
+}
+
+/// Whether a file offered by a source can be a Foxhole mod: a `.pak`, or a `.zip` (its paks
+/// are checked once downloaded). itch.io uploads with a display name and no extension are
+/// kept too, their content is checked after download. Everything else (installers, 3D
+/// models, 7z/rar archives, text...) is not offered.
 pub fn is_supported_name(name: &str) -> bool {
-    let l = name.to_lowercase();
-    l.ends_with(".pak") || l.ends_with(".zip")
+    let l = name.trim().to_lowercase();
+    if l.ends_with(".pak") {
+        return is_pak_name(&l);
+    }
+    if l.ends_with(".zip") {
+        return true;
+    }
+    // "COMPASS v1.2" is a display name, "setup.exe" / "TrenchKit-1.4.0.AppImage" are not mods
+    match l.rsplit_once('.') {
+        Some((_, ext)) => !(1..=8).contains(&ext.len()) || ext.chars().all(|c| c.is_ascii_digit()),
+        None => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mod_file_rules() {
+        assert!(is_pak_name("War-WindowsNoEditor_WidowFlag55.pak"));
+        assert!(is_pak_name("Variant A/UI_Label_Items_v7.1.PAK"));
+        assert!(!is_pak_name("Variant A/.pak"));
+        assert!(is_supported_name("War-WindowsNoEditor_X.pak"));
+        assert!(is_supported_name("UI_Label_Items_v7.1.pak"));
+        assert!(is_supported_name("Clean UI v1.2.zip"));
+        assert!(is_supported_name("FULLPACKAGE v1.2.1")); // itch display name
+        assert!(is_supported_name("COMPASS v1.3"));
+        assert!(!is_supported_name("TrenchKit-1.4.0.AppImage"));
+        assert!(!is_supported_name("TrenchKit Setup 1.4.0.exe"));
+        assert!(!is_supported_name("readme.txt"));
+        assert!(!is_supported_name("mod.7z"));
+    }
 }

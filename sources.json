@@ -569,32 +569,6 @@
       "tags": []
     },
     {
-      "id": "trenchkit",
-      "name": "TrenchKit",
-      "author": "Tapawingo",
-      "source": {
-        "type": "itch",
-        "url": "https://tapawingo.itch.io/trenchkit"
-      },
-      "tags": [
-        "mod-manager",
-        "tool"
-      ]
-    },
-    {
-      "id": "tehawesomestkitteh-foxhole-bobblehead-models",
-      "name": "TehAwesomestKitteh Foxhole Bobblehead Models",
-      "author": "TehAwesomestKitteh",
-      "source": {
-        "type": "itch",
-        "url": "https://tehawesomestkitteh.itch.io/tehawesomestkitteh-foxhole-bobblehead-models"
-      },
-      "tags": [
-        "3d",
-        "tehawesomestkitteh"
-      ]
-    },
-    {
       "id": "foxhole-high-visibility",
       "name": "Foxhole | High Visibility Medic Uniform",
       "author": "The Great Usurper",

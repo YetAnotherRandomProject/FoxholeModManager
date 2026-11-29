@@ -13,6 +13,7 @@ use crate::registry::{self, ModEntry, SourceRef};
 use crate::selfupdate::{self, AppRelease};
 use crate::state::{Impact, InstalledMod, State};
 use crate::theme::{self, Icon};
+use crate::thumbs::{Thumb, Thumbs};
 use crate::worker::{Emitter, Event, Worker};
 
 #[derive(PartialEq, Clone, Copy)]
@@ -56,8 +57,12 @@ enum Sel {
     Manual(String),
 }
 
-/// Payload of a mod row being dragged.
-struct DragMod(String);
+/// Mod row being dragged in "My mods".
+struct DragState {
+    key: String,
+    /// Pointer offset from the top of the row when the drag started.
+    grab: f32,
+}
 
 enum Media {
     Loading,
@@ -65,11 +70,24 @@ enum Media {
     Failed(String),
 }
 
+#[derive(Default)]
 struct AddSourceDialog {
     input: String,
     name: String,
     author: String,
+    description: String,
     error: Option<String>,
+    /// Time of the last edit of the address (to wait before fetching the info).
+    changed_at: f64,
+    /// Source whose info was requested / received.
+    requested_key: Option<String>,
+    fetched_key: Option<String>,
+    loading: bool,
+    info_error: Option<String>,
+    /// Field filled from the source info (replaced if the address changes), not typed by the user.
+    name_auto: bool,
+    author_auto: bool,
+    description_auto: bool,
 }
 
 enum Action {
@@ -136,12 +154,19 @@ pub struct App {
     visible_order: Vec<Sel>,
     browse_sel: Option<String>,
     mods_search: String,
+    drag: Option<DragState>,
     /// Identity of the item shown in the detail panel, to reset its view state.
     detail_id: String,
     asset_filter: String,
     gallery_idx: usize,
-    lightbox: Option<PathBuf>,
+    /// Full-size image viewer: images of the gallery and the one shown.
+    lightbox: Option<(Vec<PathBuf>, usize)>,
     media: HashMap<String, Media>,
+    /// Which sources offer at least one usable mod file (cached background check).
+    source_checks: BTreeMap<String, crate::sourcecheck::Check>,
+    thumbs: Thumbs,
+    /// Item whose conflicts are shown in the conflicts window.
+    conflict_win: Option<Sel>,
     show_itch_key: bool,
     new_registry: String,
     game_dir_text: String,
@@ -173,6 +198,7 @@ impl App {
         theme::install(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let catalog = registry::cached(&paths, &registry_urls(&settings));
+        let source_checks = crate::sourcecheck::load(&paths);
         let mut app = Self {
             game_dir_text: settings
                 .game_dir
@@ -203,11 +229,15 @@ impl App {
             visible_order: vec![],
             browse_sel: None,
             mods_search: String::new(),
+            drag: None,
             detail_id: String::new(),
             asset_filter: String::new(),
             gallery_idx: 0,
             lightbox: None,
             media: HashMap::new(),
+            source_checks,
+            thumbs: Thumbs::new(cc.egui_ctx.clone()),
+            conflict_win: None,
             show_itch_key: false,
             new_registry: String::new(),
             impact_affected: 0,
@@ -260,6 +290,26 @@ impl App {
     }
 
     // ------------------------------------------------------------ jobs
+
+    /// Check in the background which sources still offer a usable mod.
+    fn check_sources(&mut self) {
+        let entries = self.all_entries();
+        if crate::sourcecheck::stale(&entries, &self.source_checks).is_empty() {
+            return;
+        }
+        let ctx = self.ctx();
+        self.worker.spawn(t("job.check_sources"), move |em| {
+            let progress = |i: usize, n: usize| em.progress(Some(i as f32 / n.max(1) as f32));
+            let checks = crate::sourcecheck::run(&ctx, &entries, &progress);
+            em.send(Event::SourceChecks(checks));
+            Ok(None)
+        });
+    }
+
+    /// False when the source is known to offer no usable mod file.
+    fn source_ok(&self, key: &str) -> bool {
+        self.source_checks.get(key).is_none_or(|c| c.files > 0)
+    }
 
     fn refresh_catalog(&mut self) {
         let client = self.client.clone();
@@ -383,6 +433,7 @@ impl App {
                     }
                     self.catalog = mods;
                     self.catalog_warnings = warnings;
+                    self.check_sources();
                 }
                 Event::Release(key, r) => {
                     if let Some(d) = &mut self.install
@@ -394,6 +445,8 @@ impl App {
                         }
                 }
                 Event::AppUpdate(r) => self.app_update = r,
+                Event::SourceChecks(c) => self.source_checks = c,
+                Event::SourceInfo(key, r) => self.apply_source_info(key, r),
                 Event::Media(page, r) => {
                     let m = match r {
                         Ok(files) => Media::Ready(files),
@@ -624,6 +677,15 @@ impl App {
             Action::RefreshCatalog => self.refresh_catalog(),
             Action::Rescan => self.rescan(),
             Action::AddSource(entry, install_now) => {
+                // Already known (main list or own sources): no duplicate, open its mods instead.
+                if let Some(existing) = self.all_entries().into_iter().find(|e| e.key() == entry.key()) {
+                    let installed = lock(&self.shared).get(&existing.key()).is_some();
+                    self.log(tf("msg.source_known", &[("name", &existing.name)]), false);
+                    if self.game.is_some() {
+                        self.handle(Action::OpenInstall(existing, installed));
+                    }
+                    return;
+                }
                 {
                     let mut st = lock(&self.shared);
                     st.user_sources.retain(|e| e.key() != entry.key());
@@ -839,16 +901,8 @@ impl App {
                 ui.add_space(20.0);
                 ui.label(theme::weak(t("mods.empty")));
             }
-            let dragging = egui::DragAndDrop::payload::<DragMod>(ui.ctx());
-            let mut shown = 0;
-            for m in &shown_mods {
-                let i = st.mods.iter().position(|x| x.key == m.key).unwrap_or(0);
-                shown += 1;
-                self.mod_row(ui, i, m, &st, &conflicts, dragging.as_deref());
-            }
-            if let Some(d) = &dragging {
-                drag_feedback(ui, st.get(&d.0).map(|m| m.name.as_str()).unwrap_or_default());
-            }
+            let mut shown = shown_mods.len();
+            self.mod_list(ui, &shown_mods, &st, &conflicts);
 
             let manual = shown_manual;
             if !manual.is_empty() {
@@ -887,53 +941,131 @@ impl App {
         });
     }
 
+    /// Managed mods, reorderable by drag and drop. While a row is dragged it follows the
+    /// pointer and the other rows slide out of its way; the order is applied on release.
+    fn mod_list(
+        &mut self,
+        ui: &mut egui::Ui,
+        mods: &[&InstalledMod],
+        st: &State,
+        conflicts: &BTreeMap<String, Vec<Conflict>>,
+    ) {
+        if mods.is_empty() {
+            return;
+        }
+        let gap = 6.0;
+        let step = theme::ROW_HEIGHT + gap;
+        let width = ui.available_width();
+        let (block, _) = ui.allocate_exact_size(vec2(width, step * mods.len() as f32 - gap), Sense::hover());
+        let ctx = ui.ctx().clone();
+        let pointer = ctx.pointer_latest_pos();
+
+        // drag in progress: slot under the pointer, preview order
+        let from = self.drag.as_ref().and_then(|d| mods.iter().position(|m| m.key == d.key));
+        if from.is_none() {
+            self.drag = None;
+        }
+        let mut order: Vec<usize> = (0..mods.len()).collect();
+        let mut drag_y = None;
+        if let (Some(d), Some(from), Some(p)) = (&self.drag, from, pointer) {
+            let top = (p.y - d.grab).clamp(block.top() - step * 0.5, block.bottom() - theme::ROW_HEIGHT + step * 0.5);
+            let slot = (((top - block.top()) / step).round().max(0.0) as usize).min(mods.len() - 1);
+            order.remove(from);
+            order.insert(slot, from);
+            drag_y = Some(top);
+            autoscroll(ui, p);
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+
+        let mut drop: Option<usize> = None;
+        let mut dragged_row = None;
+        for (slot, &i) in order.iter().enumerate() {
+            let m = mods[i];
+            let id = egui::Id::unique(("mod_row_y", &m.key));
+            let target = block.top() + slot as f32 * step;
+            let y = match drag_y {
+                Some(y) if from == Some(i) => ctx.animate_value_with_time(id, y, 0.0),
+                _ => ctx.animate_value_with_time(id, target, 0.16),
+            };
+            let rect = egui::Rect::from_min_size(pos2(block.left(), y), vec2(width, theme::ROW_HEIGHT));
+            if from == Some(i) && self.drag.is_some() {
+                // drawn last, on top of the others; leave a placeholder where it will land
+                let hole = egui::Rect::from_min_size(pos2(block.left(), target), vec2(width, theme::ROW_HEIGHT));
+                ui.painter().rect(
+                    hole,
+                    CornerRadius::same(2),
+                    theme::ACCENT.gamma_multiply(0.06),
+                    Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.5)),
+                    StrokeKind::Inside,
+                );
+                dragged_row = Some((slot, m, rect));
+                continue;
+            }
+            let index = st.mods.iter().position(|x| x.key == m.key).unwrap_or(0);
+            self.mod_row(ui, rect, index, m, st, conflicts, false);
+        }
+        if let Some((slot, m, rect)) = dragged_row {
+            let index = st.mods.iter().position(|x| x.key == m.key).unwrap_or(0);
+            let r = self.mod_row(ui, rect, index, m, st, conflicts, true);
+            if r.drag_stopped() || !ctx.input(|i| i.pointer.any_down()) {
+                drop = Some(slot);
+            }
+        }
+
+        if let (Some(slot), Some(from)) = (drop, from) {
+            self.drag = None;
+            if slot != from {
+                // place it relative to its new neighbour in the shown list
+                let key = mods[from].key.clone();
+                let next = order.get(slot + 1).map(|&i| (mods[i].key.clone(), true));
+                let prev = slot.checked_sub(1).map(|s| (mods[order[s]].key.clone(), false));
+                if let Some((target, above)) = next.or(prev) {
+                    self.actions.push(Action::Reorder(key, target, above));
+                }
+            }
+        }
+        if self.drag.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn mod_row(
         &mut self,
         ui: &mut egui::Ui,
+        rect: egui::Rect,
         index: usize,
         m: &InstalledMod,
         st: &State,
         conflicts: &BTreeMap<String, Vec<Conflict>>,
-        dragging: Option<&DragMod>,
-    ) {
+        lifted: bool,
+    ) -> egui::Response {
         let selected = self.mods_sel.contains(&Sel::Mod(m.key.clone()));
-        let (rect, resp) = ui.allocate_exact_size(
-            vec2(ui.available_width(), theme::ROW_HEIGHT),
-            Sense::click_and_drag(),
-        );
-        resp.dnd_set_drag_payload(DragMod(m.key.clone()));
-        let being_dragged = dragging.is_some_and(|d| d.0 == m.key);
-        row_background(ui, rect, selected, resp.hovered(), being_dragged);
-
-        // drop target: insertion line above or below this row
-        if let Some(p) = resp.dnd_hover_payload::<DragMod>()
-            && p.0 != m.key
-            && let Some(pos) = ui.ctx().pointer_interact_pos()
+        let resp = ui.interact(rect, egui::Id::unique(("mod_row", &m.key)), Sense::click_and_drag());
+        if resp.drag_started()
+            && let Some(p) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
         {
-            let above = pos.y < rect.center().y;
-            let y = if above { rect.top() - 3.0 } else { rect.bottom() + 3.0 };
-            ui.painter().line_segment(
-                [pos2(rect.left(), y), pos2(rect.right(), y)],
-                Stroke::new(3.0, theme::ACCENT),
-            );
+            self.drag = Some(DragState { key: m.key.clone(), grab: p.y - rect.top() });
         }
-        if let Some(p) = resp.dnd_release_payload::<DragMod>()
-            && p.0 != m.key
-            && let Some(pos) = ui.ctx().pointer_interact_pos()
-        {
-            self.actions.push(Action::Reorder(p.0.clone(), m.key.clone(), pos.y < rect.center().y));
+        if lifted {
+            // shadow under the lifted row
+            ui.painter().rect_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), CornerRadius::same(4), Color32::from_black_alpha(90));
         }
+        row_background(ui, rect, selected || lifted, resp.hovered() || lifted, false);
         if resp.clicked() {
             self.click_select(Sel::Mod(m.key.clone()), click_modifiers(ui));
         }
 
         let affected = m.paks.iter().filter(|p| !p.impact.changed.is_empty()).count();
-        let n_conflicts = mod_conflicts(m, conflicts, st).len();
+        let n_conflicts = conflict_count(m, conflicts, st);
         let mut child = ui.new_child(
             UiBuilder::new()
+                .id_salt(("mod_row_ui", &m.key))
                 .max_rect(rect.shrink2(vec2(10.0, 0.0)))
                 .layout(Layout::left_to_right(Align::Center)),
         );
+        // nothing drawn outside the row
+        child.set_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
         let ui = &mut child;
         let grip = egui::Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(8.0, 14.0));
         theme::paint_icon(ui, grip, Icon::Grip, if resp.hovered() { theme::TEXT } else { theme::BORDER });
@@ -947,16 +1079,14 @@ impl App {
         if !m.version.is_empty() && !matches!(m.source, SourceRef::Local { .. }) {
             ui.add(egui::Label::new(theme::weak(&m.version).small()).selectable(false));
         }
+        // mods of a multi-mod source, shown after the badges and cut to the room left
+        let mut sub_mods: Option<(String, String)> = None;
         if m.paks.len() > 1 {
             let on: Vec<String> = m.paks.iter().filter(|p| p.enabled).map(|p| pak_title(&p.name)).collect();
             let all: Vec<String> = m.paks.iter().map(|p| pak_title(&p.name)).collect();
             theme::chip(ui, &tf("detail.mods_enabled", &[("n", &on.len()), ("total", &m.paks.len())]), theme::TEXT_WEAK)
                 .on_hover_text(all.join("\n"));
-            let mut text = on.iter().take(4).cloned().collect::<Vec<_>>().join(" · ");
-            if on.len() > 4 {
-                text.push_str(&format!(" · +{}", on.len() - 4));
-            }
-            ui.add(egui::Label::new(theme::weak(text).small()).selectable(false));
+            sub_mods = Some((on.join(" · "), all.join("\n")));
         }
         if let Some(u) = &m.update {
             theme::chip(ui, &tf("badge.update", &[("version", &u.version)]), theme::INFO);
@@ -977,13 +1107,20 @@ impl App {
         {
             self.actions.push(Action::OpenLink(m.key.clone()));
         }
+        if let Some((text, all)) = sub_mods {
+            let reserve = if m.update.is_some() { 120.0 } else { 0.0 };
+            let w = (ui.available_width() - reserve).max(0.0);
+            ui.allocate_ui(vec2(w, theme::ROW_HEIGHT), |ui| {
+                ui.add(egui::Label::new(theme::weak(text).small()).selectable(false).truncate())
+                    .on_hover_text(all);
+            });
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if m.update.is_some() && ui.button(t("btn.update")).clicked() {
                 self.actions.push(Action::Update(m.key.clone()));
             }
         });
-        resp.on_hover_text_at_pointer(t("hint.drag"));
-        ui.add_space(0.0);
+        if lifted { resp } else { resp.on_hover_text_at_pointer(t("hint.drag")) }
     }
 
     fn manual_row(
@@ -1275,8 +1412,9 @@ impl App {
                 self.gallery(ui, url);
             }
             let own: HashSet<String> = m.paks.iter().filter_map(|p| p.deployed.clone()).collect();
-            let groups = mod_conflicts(m, conflicts, st);
-            self.conflicts_section(ui, Some(&m.key), &groups, st);
+            let sel = Sel::Mod(m.key.clone());
+            let groups = self.conflict_groups(&sel, st, conflicts);
+            self.conflicts_summary(ui, &sel, &groups);
 
             if m.paks.len() > 1 {
                 theme::section(ui, &tf("detail.mods_in_source", &[("n", &m.paks.len())]));
@@ -1305,7 +1443,7 @@ impl App {
                     });
                     let pak_conflicts = p.deployed.as_ref().and_then(|d| conflicts.get(d));
                     let notes = asset_notes(pak_conflicts, &own, st);
-                    self.assets_view(ui, &format!("{}#{j}", m.key), &p.impact, &notes);
+                    self.assets_view(ui, &format!("{}#{j}", m.key), &p.stored, &p.impact, &notes);
                 });
             }
         });
@@ -1338,81 +1476,271 @@ impl App {
         });
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let list = if mp.parked { None } else { conflicts.get(name) };
-            let groups = group_conflicts(list.into_iter().flatten(), &HashSet::from([name.to_string()]), st);
-            self.conflicts_section(ui, None, &groups, st);
+            let sel = Sel::Manual(name.to_string());
+            let groups = self.conflict_groups(&sel, st, conflicts);
+            self.conflicts_summary(ui, &sel, &groups);
             theme::section(ui, &t("detail.files"));
             self.asset_filter_box(ui);
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 impact_label(ui, &mp.impact);
                 let notes = asset_notes(list, &HashSet::from([name.to_string()]), st);
-                self.assets_view(ui, name, &mp.impact, &notes);
+                let pak = self.pak_file(st, name).unwrap_or_default();
+                self.assets_view(ui, name, &pak, &mp.impact, &notes);
             });
         });
     }
 
-    fn conflicts_section(&mut self, ui: &mut egui::Ui, this: Option<&str>, groups: &[ConflictGroup], st: &State) {
+    /// File in the game folder (or parked copy) -> pak file on disk.
+    fn pak_file(&self, st: &State, file: &str) -> Option<PathBuf> {
+        for m in &st.mods {
+            if let Some(p) = m.paks.iter().find(|p| p.deployed.as_deref() == Some(file)) {
+                return Some(p.stored.clone());
+            }
+        }
+        let mp = st.manual.get(file)?;
+        if mp.parked {
+            Some(self.paths.parked_dir().join(file))
+        } else {
+            self.game.as_ref().map(|g| g.paks_dir().join(file))
+        }
+    }
+
+    /// Conflicts of the selected item, grouped by the other mod.
+    fn conflict_groups(&self, sel: &Sel, st: &State, conflicts: &BTreeMap<String, Vec<Conflict>>) -> Vec<ConflictGroup> {
+        let (own, pairs): (HashSet<String>, Vec<(String, &Conflict)>) = match sel {
+            Sel::Mod(k) => {
+                let Some(m) = st.get(k) else { return vec![] };
+                let own: HashSet<String> = m.paks.iter().filter_map(|p| p.deployed.clone()).collect();
+                let pairs = own
+                    .iter()
+                    .flat_map(|d| conflicts.get(d).into_iter().flatten().map(move |c| (d.clone(), c)))
+                    .collect();
+                (own, pairs)
+            }
+            Sel::Manual(n) => {
+                let parked = st.manual.get(n).is_none_or(|m| m.parked);
+                let pairs = if parked {
+                    vec![]
+                } else {
+                    conflicts.get(n).into_iter().flatten().map(|c| (n.clone(), c)).collect()
+                };
+                (HashSet::from([n.clone()]), pairs)
+            }
+        };
+        let side = |file: &str, display: &str| -> Option<(PathBuf, String)> {
+            let pak = self.pak_file(st, file)?;
+            let full = full_stem(impact_of(st, file)?, display)?;
+            Some((pak, full))
+        };
+        let mut map: BTreeMap<String, ConflictGroup> = BTreeMap::new();
+        for (mine, c) in pairs {
+            if own.contains(&c.other) {
+                continue;
+            }
+            let (id, name, mod_key) = owner(st, &c.other);
+            let g = map.entry(id).or_insert_with(|| ConflictGroup { name, mod_key, wins: c.wins, assets: vec![] });
+            for a in &c.assets {
+                if !g.assets.iter().any(|x| x.name.eq_ignore_ascii_case(a)) {
+                    g.assets.push(SharedAsset { name: a.clone(), mine: side(&mine, a), theirs: side(&c.other, a) });
+                }
+            }
+        }
+        let mut v: Vec<ConflictGroup> = map.into_values().collect();
+        for g in &mut v {
+            g.assets.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        v.sort_by(|a, b| b.assets.len().cmp(&a.assets.len()).then_with(|| a.name.cmp(&b.name)));
+        v
+    }
+
+    /// Short conflict summary in the detail panel; the full view is a separate window.
+    fn conflicts_summary(&mut self, ui: &mut egui::Ui, sel: &Sel, groups: &[ConflictGroup]) {
         theme::section(ui, &format!("{} ({})", t("detail.conflicts"), groups.len()));
         if groups.is_empty() {
             ui.label(theme::weak(t("detail.no_conflicts")));
             return;
         }
-        for g in groups {
-            theme::card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    if g.wins {
-                        theme::chip(ui, &t("conflict.wins_over"), theme::OK);
-                    } else {
-                        theme::chip(ui, &t("conflict.loses_to"), theme::WARN);
-                    }
-                    ui.add(egui::Label::new(theme::semibold(&g.name, 14.5)).truncate());
-                });
+        for g in groups.iter().take(6) {
+            ui.horizontal(|ui| {
                 let n = g.assets.len();
-                let text = if g.wins {
-                    tf("conflict.wins_detail", &[("other", &g.name), ("n", &n)])
+                if g.wins {
+                    ui.label(RichText::new("▲").color(theme::OK));
+                    ui.label(tf("conflict.summary_wins", &[("other", &g.name), ("n", &n)]));
                 } else {
-                    tf("conflict.loses_detail", &[("other", &g.name), ("n", &n)])
-                };
-                ui.label(theme::weak(text));
-                ui.horizontal_wrapped(|ui| {
-                    match (this, &g.mod_key) {
-                        (Some(me), Some(other)) => {
-                            let pos = |k: &str| st.mods.iter().position(|m| m.key == k).map_or(0, |i| i + 1);
-                            ui.label(theme::weak(format!("#{} / #{}", pos(me), pos(other))).small());
-                            if g.wins {
-                                if ui.button(tf("btn.place_below", &[("other", &g.name)])).clicked() {
-                                    self.actions.push(Action::Reorder(me.to_string(), other.clone(), false));
+                    ui.label(RichText::new("▼").color(theme::WARN));
+                    ui.label(tf("conflict.summary_loses", &[("other", &g.name), ("n", &n)]));
+                }
+            });
+        }
+        if groups.len() > 6 {
+            ui.label(theme::weak(tf("conflict.more", &[("n", &(groups.len() - 6))])));
+        }
+        if theme::primary(ui, &t("btn.manage_conflicts")).clicked() {
+            self.conflict_win = Some(sel.clone());
+        }
+    }
+
+    fn conflicts_window(&mut self, ctx: &egui::Context) {
+        let Some(sel) = self.conflict_win.clone() else { return };
+        let st = lock(&self.shared).clone();
+        let conflicts = manager::conflicts(&st);
+        let (this_name, this_key) = match &sel {
+            Sel::Mod(k) => match st.get(k) {
+                Some(m) => (m.name.clone(), Some(k.clone())),
+                None => {
+                    self.conflict_win = None;
+                    return;
+                }
+            },
+            Sel::Manual(n) => (n.clone(), None),
+        };
+        let groups = self.conflict_groups(&sel, &st, &conflicts);
+        let pos = |k: &str| st.mods.iter().position(|m| m.key == k).map_or(0, |i| i + 1);
+        // A real OS window (egui viewport), not a panel inside the main window.
+        let builder = egui::ViewportBuilder::default()
+            .with_title(tf("conflicts.title", &[("name", &this_name)]))
+            .with_inner_size([900.0, 680.0])
+            .with_min_inner_size([520.0, 360.0]);
+        let close = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("conflicts_window"), builder, |ui, _| {
+            let frame = egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(16));
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+                ui.label(theme::display(tf("conflicts.title", &[("name", &this_name)]), 20.0).color(theme::TEXT));
+                ui.label(theme::weak(t("conflicts.explain")));
+                if groups.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(t("detail.no_conflicts"));
+                    return;
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    for (gi, g) in groups.iter().enumerate() {
+                        theme::card().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let (winner, loser) = if g.wins { (&this_name, &g.name) } else { (&g.name, &this_name) };
+                            ui.horizontal(|ui| {
+                                if g.wins {
+                                    theme::chip(ui, &t("conflict.this_wins"), theme::OK);
+                                } else {
+                                    theme::chip(ui, &t("conflict.this_loses"), theme::WARN);
                                 }
-                            } else if ui.button(tf("btn.place_above", &[("other", &g.name)])).clicked() {
-                                self.actions.push(Action::Reorder(me.to_string(), other.clone(), true));
-                            }
-                            if ui.small_button(t("detail.show_mod")).clicked() {
-                                self.select_one(Sel::Mod(other.clone()));
-                            }
-                        }
-                        (_, None) => {
-                            ui.label(theme::weak(tf("conflict.manual_hint", &[("other", &g.name)])).small());
-                        }
-                        (None, Some(other)) => {
-                            ui.label(theme::weak(t("conflict.import_hint")).small());
-                            if ui.small_button(t("detail.show_mod")).clicked() {
-                                self.select_one(Sel::Mod(other.clone()));
-                            }
-                        }
+                                ui.add(egui::Label::new(theme::semibold(&g.name, 15.5)).truncate());
+                            });
+                            ui.label(tf(
+                                "conflict.used",
+                                &[("winner", winner), ("loser", loser), ("n", &g.assets.len())],
+                            ));
+                            ui.horizontal_wrapped(|ui| {
+                                if let (Some(me), Some(other)) = (&this_key, &g.mod_key) {
+                                    ui.label(theme::weak(tf(
+                                        "conflict.positions",
+                                        &[("this", &this_name), ("a", &pos(me)), ("other", &g.name), ("b", &pos(other))],
+                                    )));
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                match (&this_key, &g.mod_key) {
+                                    (Some(me), Some(other)) => {
+                                        let (key, above) = if g.wins { ("btn.place_below", false) } else { ("btn.place_above", true) };
+                                        if ui.button(tf(key, &[("this", &this_name), ("other", &g.name)])).clicked() {
+                                            self.actions.push(Action::Reorder(me.clone(), other.clone(), above));
+                                        }
+                                    }
+                                    (_, None) => {
+                                        ui.label(theme::weak(tf("conflict.manual_hint", &[("other", &g.name)])));
+                                    }
+                                    (None, Some(_)) => {
+                                        ui.label(theme::weak(t("conflict.import_hint")));
+                                    }
+                                }
+                                if let Some(other) = &g.mod_key
+                                    && ui.button(tf("btn.open_mod", &[("other", &g.name)])).clicked()
+                                {
+                                    self.select_one(Sel::Mod(other.clone()));
+                                    self.tab = Tab::Mods;
+                                }
+                            });
+                            egui::CollapsingHeader::new(tf("conflict.shared_assets", &[("n", &g.assets.len())]))
+                                .id_salt(("conflict_assets", gi, &g.name))
+                                .default_open(g.assets.len() <= 6)
+                                .show(ui, |ui| {
+                                    egui::Grid::new(("conflict_grid", gi, &g.name))
+                                        .num_columns(3)
+                                        .spacing([16.0, 14.0])
+                                        .striped(false)
+                                        .show(ui, |ui| {
+                                            ui.label(theme::weak(t("conflict.col_asset")).small());
+                                            ui.label(theme::weak(&this_name).small());
+                                            ui.label(theme::weak(&g.name).small());
+                                            ui.end_row();
+                                            for a in g.assets.iter().take(300) {
+                                                ui.label(RichText::new(&a.name).monospace().size(12.0));
+                                                self.thumb_cell(ui, a.mine.as_ref(), g.wins);
+                                                self.thumb_cell(ui, a.theirs.as_ref(), !g.wins);
+                                                ui.end_row();
+                                            }
+                                        });
+                                    if g.assets.len() > 300 {
+                                        ui.label(theme::weak(tf("detail.assets_more", &[("n", &(g.assets.len() - 300))])));
+                                    }
+                                });
+                        });
+                        ui.add_space(4.0);
                     }
                 });
-                egui::CollapsingHeader::new(t("conflict.show_assets"))
-                    .id_salt(("conflict", &g.name))
-                    .show(ui, |ui| {
-                        for a in g.assets.iter().take(300) {
-                            ui.label(RichText::new(a).monospace().size(12.0));
-                        }
-                        if g.assets.len() > 300 {
-                            ui.label(theme::weak(tf("detail.assets_more", &[("n", &(g.assets.len() - 300))])));
-                        }
-                    });
             });
+            ui.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape))
+        });
+        if close {
+            self.conflict_win = None;
+        }
+    }
+
+    /// One side of a shared asset in the conflicts window: preview + "used" marker.
+    fn thumb_cell(&mut self, ui: &mut egui::Ui, side: Option<&(PathBuf, String)>, used: bool) {
+        ui.vertical(|ui| {
+            match side {
+                Some((pak, stem)) => self.thumb(ui, pak, stem, 72.0, used),
+                None => {
+                    ui.label(theme::weak("—"));
+                }
+            }
+            if used {
+                ui.label(RichText::new(t("conflict.in_use")).small().color(theme::OK));
+            } else {
+                ui.label(RichText::new(t("conflict.ignored")).small().color(theme::TEXT_WEAK));
+            }
+        });
+    }
+
+    /// Texture preview of an asset (spinner while decoding, nothing if it is not a texture).
+    fn thumb(&mut self, ui: &mut egui::Ui, pak: &std::path::Path, stem: &str, size: f32, highlight: bool) {
+        match self.thumbs.get(pak, stem) {
+            Thumb::Pending => {
+                ui.add_sized([size, size], egui::Spinner::new().size(size.min(18.0)));
+            }
+            Thumb::None => {
+                ui.add_sized([size, size], egui::Label::new(theme::weak("—")))
+                    .on_hover_text(t("asset.not_image"));
+            }
+            Thumb::Ready { tex, info } => {
+                let tex = tex.clone();
+                let info = info.clone();
+                let tsize = tex.size_vec2();
+                let scale = size / tsize.x.max(tsize.y).max(1.0);
+                let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+                checkerboard(ui, rect);
+                let img = egui::Rect::from_center_size(rect.center(), tsize * scale);
+                ui.painter().image(tex.id(), img, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                let stroke = if highlight { Stroke::new(2.0, theme::OK) } else { Stroke::new(1.0, theme::BORDER) };
+                ui.painter().rect_stroke(rect, CornerRadius::same(2), stroke, StrokeKind::Outside);
+                resp.on_hover_ui(|ui| {
+                    let s = tsize * (256.0 / tsize.x.max(tsize.y));
+                    let (r, _) = ui.allocate_exact_size(s, Sense::hover());
+                    checkerboard(ui, r);
+                    ui.painter().image(tex.id(), r, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    ui.label(theme::weak(info));
+                });
+            }
         }
     }
 
@@ -1424,11 +1752,23 @@ impl App {
         );
     }
 
-    /// Assets of a pak: folder tree, or a flat list when filtering.
-    fn assets_view(&mut self, ui: &mut egui::Ui, id: &str, imp: &Impact, notes: &HashMap<String, (String, Color32)>) {
-        let mut stems: Vec<String> = imp.assets.keys().map(|a| manager::asset_stem(a)).collect();
+    /// Assets of a pak with their previews: folder tree, or a flat list when filtering.
+    fn assets_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: &str,
+        pak: &std::path::Path,
+        imp: &Impact,
+        notes: &HashMap<String, (String, Color32)>,
+    ) {
+        // display stem -> full stem in the pak
+        let mut stems: Vec<(String, String)> = imp
+            .assets
+            .keys()
+            .map(|a| (manager::asset_stem(a), a.rsplit_once('.').map_or(a.as_str(), |(s, _)| s).to_string()))
+            .collect();
         stems.sort();
-        stems.dedup();
+        stems.dedup_by(|a, b| a.0 == b.0);
         let changed: HashSet<String> = imp.changed.iter().map(|a| manager::asset_stem(a).to_lowercase()).collect();
         let note = |stem: &str| -> Option<(String, Color32)> {
             let k = stem.to_lowercase();
@@ -1439,10 +1779,10 @@ impl App {
         };
         let q = self.asset_filter.trim().to_lowercase();
         if !q.is_empty() {
-            let found: Vec<&String> = stems.iter().filter(|s| s.to_lowercase().contains(&q)).collect();
+            let found: Vec<&(String, String)> = stems.iter().filter(|s| s.0.to_lowercase().contains(&q)).collect();
             ui.label(theme::weak(tf("detail.assets", &[("n", &found.len())])).small());
-            for s in found.iter().take(400) {
-                asset_line(ui, s, note(s));
+            for (display, full) in found.into_iter().take(300) {
+                self.asset_line(ui, pak, display, full, note(display));
             }
             return;
         }
@@ -1451,8 +1791,58 @@ impl App {
             .default_open(stems.len() <= 12)
             .show(ui, |ui| {
                 let tree = AssetNode::build(&stems);
-                tree.show(ui, id, &note);
+                self.asset_tree(ui, &tree, id, pak, &note);
             });
+    }
+
+    fn asset_tree(
+        &mut self,
+        ui: &mut egui::Ui,
+        node: &AssetNode,
+        id: &str,
+        pak: &std::path::Path,
+        note: &dyn Fn(&str) -> Option<(String, Color32)>,
+    ) {
+        for (name, child) in &node.dirs {
+            // collapse single-folder chains: UI/Textures/Icons
+            let mut label = name.clone();
+            let mut c = child;
+            while c.files.is_empty() && c.dirs.len() == 1 {
+                let (n2, c2) = c.dirs.iter().next().expect("one dir");
+                label = format!("{label}/{n2}");
+                c = c2;
+            }
+            egui::CollapsingHeader::new(RichText::new(format!("{label}   {}", c.count)).size(13.0))
+                .id_salt((id, &label))
+                .default_open(c.count <= 12)
+                .show(ui, |ui| self.asset_tree(ui, c, id, pak, note));
+        }
+        for (name, display, full) in &node.files {
+            self.asset_line(ui, pak, name, full, note(display)).on_hover_text(display);
+        }
+    }
+
+    fn asset_line(
+        &mut self,
+        ui: &mut egui::Ui,
+        pak: &std::path::Path,
+        text: &str,
+        full: &str,
+        note: Option<(String, Color32)>,
+    ) -> egui::Response {
+        ui.horizontal(|ui| {
+            self.thumb(ui, pak, full, 40.0, false);
+            let color = if note.as_ref().is_some_and(|(_, c)| *c == theme::WARN) { theme::WARN } else { theme::TEXT };
+            ui.vertical(|ui| {
+                let r = ui.label(RichText::new(text).monospace().size(12.5).color(color));
+                if let Some((n, c)) = note {
+                    ui.label(RichText::new(n).small().color(c));
+                }
+                r
+            })
+            .inner
+        })
+        .inner
     }
 
     // ------------------------------------------------------------ images
@@ -1502,7 +1892,7 @@ impl App {
                 .sense(Sense::click()),
         );
         if main.on_hover_cursor(egui::CursorIcon::ZoomIn).clicked() {
-            self.lightbox = Some(files[idx].clone());
+            self.lightbox = Some((files.clone(), idx));
         }
         if files.len() > 1 {
             egui::ScrollArea::horizontal().id_salt("thumbs").show(ui, |ui| {
@@ -1525,17 +1915,86 @@ impl App {
         }
     }
 
+    /// Image viewer: previous / next with the arrows (buttons or keyboard), thumbnails to jump.
     fn lightbox_window(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.lightbox.clone() else { return };
-        let screen = ctx.content_rect();
-        let r = egui::Modal::new(egui::Id::unique("lightbox")).show(ctx, |ui| {
-            let max = vec2(screen.width() * 0.88, screen.height() * 0.84);
-            let img = ui.add(egui::Image::new(file_uri(&path)).max_size(max).maintain_aspect_ratio(true).sense(Sense::click()));
-            img.clicked()
-        });
-        if r.inner || r.should_close() {
+        let Some((files, mut idx)) = self.lightbox.clone() else { return };
+        let n = files.len();
+        if n == 0 {
             self.lightbox = None;
+            return;
         }
+        idx = idx.min(n - 1);
+        // keyboard navigation (consumed so nothing else reacts to it)
+        let (left, right) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+            )
+        });
+        if n > 1 && left {
+            idx = (idx + n - 1) % n;
+        }
+        if n > 1 && right {
+            idx = (idx + 1) % n;
+        }
+        let screen = ctx.content_rect();
+        let mut close = false;
+        let r = egui::Modal::new(egui::Id::unique("lightbox")).show(ctx, |ui| {
+            // fixed viewing area, so the window does not jump from one image to the next
+            let thumbs_h = if n > 1 { 72.0 } else { 0.0 };
+            let area = vec2(screen.width() * 0.86, (screen.height() * 0.86 - 60.0 - thumbs_h).max(200.0));
+            ui.horizontal(|ui| {
+                ui.label(theme::semibold(format!("{} / {}", idx + 1, n), 14.0).color(theme::TEXT_WEAK));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::icon_button(ui, Icon::Close, &t("detail.close")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            let (rect, _) = ui.allocate_exact_size(area, Sense::hover());
+            ui.put(rect, egui::Image::new(file_uri(&files[idx])).max_size(area).maintain_aspect_ratio(true));
+            if n > 1 {
+                for (side, icon) in [(-1i32, Icon::ChevronLeft), (1, Icon::ChevronRight)] {
+                    let x = if side < 0 { rect.left() + 30.0 } else { rect.right() - 30.0 };
+                    let b = egui::Rect::from_center_size(pos2(x, rect.center().y), vec2(48.0, 64.0));
+                    let resp = ui.interact(b, egui::Id::unique(("lightbox_nav", side)), Sense::click());
+                    let alpha = if resp.hovered() { 210 } else { 140 };
+                    ui.painter().rect_filled(b, CornerRadius::same(3), Color32::from_black_alpha(alpha));
+                    theme::paint_icon(ui, b.shrink2(vec2(16.0, 22.0)), icon, Color32::WHITE);
+                    if resp.clicked() {
+                        idx = if side < 0 { (idx + n - 1) % n } else { (idx + 1) % n };
+                    }
+                }
+                ui.add_space(6.0);
+                egui::ScrollArea::horizontal().id_salt("lightbox_thumbs").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (i, f) in files.iter().enumerate() {
+                            let r = ui.add(
+                                egui::Image::new(file_uri(f))
+                                    .fit_to_exact_size(vec2(96.0, 60.0))
+                                    .corner_radius(CornerRadius::same(2))
+                                    .sense(Sense::click()),
+                            );
+                            let (w, color) = if i == idx { (2.0, theme::ACCENT) } else if r.hovered() { (1.0, theme::TEXT_WEAK) } else { (1.0, theme::BORDER) };
+                            ui.painter().rect_stroke(r.rect, CornerRadius::same(2), Stroke::new(w, color), StrokeKind::Outside);
+                            if r.clicked() {
+                                idx = i;
+                            }
+                            if i == idx && (left || right) {
+                                r.scroll_to_me(Some(Align::Center));
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        if close || r.should_close() {
+            self.lightbox = None;
+        } else {
+            self.lightbox = Some((files, idx));
+        }
+        // the panel gallery follows the viewer
+        self.gallery_idx = idx;
     }
 
     // ------------------------------------------------------------ browse
@@ -1558,12 +2017,7 @@ impl App {
             }
             ui.add_space(8.0);
             if ui.button(t("btn.add_source")).clicked() {
-                self.add_source = Some(AddSourceDialog {
-                    input: String::new(),
-                    name: String::new(),
-                    author: String::new(),
-                    error: None,
-                });
+                self.add_source = Some(AddSourceDialog::default());
             }
             if theme::icon_button(ui, Icon::Refresh, &t("btn.refresh_list")).clicked() {
                 self.actions.push(Action::RefreshCatalog);
@@ -1585,6 +2039,10 @@ impl App {
                     BrowseFilter::NotInstalled => !inst,
                 };
                 let text = format!("{} {} {} {}", e.name, e.author, e.description, e.tags.join(" ")).to_lowercase();
+                // sources without any usable mod are not offered (unless installed or added by the user)
+                if !inst && !e.user && !self.source_ok(&key) {
+                    continue;
+                }
                 if !keep || (!q.is_empty() && !text.contains(&q)) {
                     continue;
                 }
@@ -1610,6 +2068,9 @@ impl App {
                     }
                     if e.user {
                         theme::chip(ui, &t("browse.user_source"), theme::INFO);
+                    }
+                    if !self.source_ok(&key) {
+                        theme::chip(ui, &t("browse.no_valid_mod"), theme::WARN).on_hover_text(t("hint.no_valid_mod"));
                     }
                     if !e.variants.is_empty() {
                         theme::chip(ui, &tf("browse.variants", &[("n", &e.variants.len())]), theme::TEXT_WEAK);
@@ -1889,7 +2350,11 @@ impl App {
                     ui.separator();
                     egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                         if d.entry.variants.is_empty() {
-                            ui.label(t("install.pick_files"));
+                            if rel.files.is_empty() {
+                                ui.label(RichText::new(t("install.no_valid_files")).color(theme::WARN));
+                            } else {
+                                ui.label(t("install.pick_files"));
+                            }
                             for f in &rel.files {
                                 let mut on = d.files.contains(&f.id);
                                 ui.horizontal(|ui| {
@@ -1968,7 +2433,7 @@ impl App {
         if self.link.is_none() {
             return;
         }
-        let catalog = self.all_entries();
+        let catalog: Vec<ModEntry> = self.all_entries().into_iter().filter(|e| self.source_ok(&e.key())).collect();
         let Some(d) = &mut self.link else { return };
         let mut open = true;
         let mut chosen: Option<(ModEntry, bool)> = None;
@@ -2058,40 +2523,107 @@ impl App {
     }
 
     fn add_source_window(&mut self, ctx: &egui::Context) {
+        if self.add_source.is_none() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let mut fetch: Option<SourceRef> = None;
+        let known: HashMap<String, ModEntry> = self.all_entries().into_iter().map(|e| (e.key(), e)).collect();
+        let installed: HashSet<String> = lock(&self.shared).mods.iter().map(|m| m.key.clone()).collect();
+        let mut open_existing: Option<(ModEntry, bool)> = None;
         let Some(d) = &mut self.add_source else { return };
         let mut open = true;
         let mut result: Option<(ModEntry, bool)> = None;
         egui::Window::new(t("add.title"))
             .open(&mut open)
             .collapsible(false)
-            .default_width(480.0)
+            .default_width(520.0)
             .show(ctx, |ui| {
                 ui.label(t("add.hint"));
                 ui.horizontal(|ui| {
-                    ui.add(
+                    let r = ui.add(
                         egui::TextEdit::singleline(&mut d.input)
                             .hint_text("https://author.itch.io/mod")
-                            .desired_width(360.0),
+                            .desired_width(380.0),
                     );
+                    if r.changed() {
+                        d.changed_at = now;
+                        d.error = None;
+                    }
                     if ui.button(t("btn.browse_file")).clicked()
-                        && let Some(p) = rfd::FileDialog::new().add_filter("Mod", &["pak", "zip"]).pick_file() {
-                            d.input = p.display().to_string();
+                        && let Some(p) = rfd::FileDialog::new().add_filter("Mod", &["pak", "zip"]).pick_file()
+                    {
+                        d.input = p.display().to_string();
+                        d.changed_at = 0.0;
+                    }
+                });
+                let parsed = SourceRef::parse(&d.input);
+                let existing = parsed.as_ref().ok().and_then(|s| known.get(&s.key()));
+                if let Some(e) = existing {
+                    let inst = installed.contains(&e.key());
+                    theme::banner(ui, theme::INFO, |ui| {
+                        ui.label(theme::semibold(tf("add.known", &[("name", &e.name)]), 14.5));
+                        ui.label(theme::weak(if inst { t("add.known_installed") } else { t("add.known_hint") }));
+                        let label = if inst { t("btn.choose_variants") } else { t("add.download_mods") };
+                        if ui.add_enabled(self.game.is_some(), egui::Button::new(theme::semibold(label, 14.5).color(Color32::from_rgb(0x1a, 0x12, 0x05))).fill(theme::ACCENT)).clicked() {
+                            open_existing = Some((e.clone(), inst));
                         }
-                });
-                ui.horizontal(|ui| {
+                    });
+                    return;
+                }
+                if let Ok(s) = &parsed {
+                    ui.horizontal(|ui| {
+                        ui.label(theme::weak(tf("add.detected", &[("kind", &s.kind())])));
+                        if d.loading {
+                            ui.spinner();
+                            ui.label(theme::weak(t("add.fetching")));
+                        } else if let Some(e) = &d.info_error {
+                            ui.label(RichText::new(t("add.info_failed")).color(theme::WARN)).on_hover_text(e);
+                        } else if d.fetched_key.as_deref() == Some(s.key().as_str()) {
+                            ui.label(RichText::new(t("add.info_found")).color(theme::OK));
+                        }
+                    });
+                    // fetch the info once the address stopped changing for a moment
+                    let key = s.key();
+                    if d.requested_key.as_deref() != Some(key.as_str()) {
+                        if now - d.changed_at > 0.6 {
+                            d.requested_key = Some(key);
+                            d.loading = true;
+                            d.info_error = None;
+                            fetch = Some(s.clone());
+                        } else {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+                        }
+                    }
+                }
+                ui.add_space(4.0);
+                egui::Grid::new("add_source_fields").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     ui.label(t("add.name"));
-                    ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(t("add.name_hint")));
-                });
-                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut d.name).hint_text(t("add.name_hint")).desired_width(340.0))
+                        .changed()
+                    {
+                        d.name_auto = false;
+                    }
+                    ui.end_row();
                     ui.label(t("add.author"));
-                    ui.text_edit_singleline(&mut d.author);
+                    if ui.add(egui::TextEdit::singleline(&mut d.author).desired_width(340.0)).changed() {
+                        d.author_auto = false;
+                    }
+                    ui.end_row();
+                    ui.label(t("add.description"));
+                    if ui
+                        .add(egui::TextEdit::multiline(&mut d.description).desired_rows(2).desired_width(340.0))
+                        .changed()
+                    {
+                        d.description_auto = false;
+                    }
+                    ui.end_row();
                 });
-                if let Ok(s) = SourceRef::parse(&d.input) {
-                    ui.label(RichText::new(tf("add.detected", &[("kind", &s.kind())])).weak());
-                }
                 if let Some(e) = &d.error {
-                    ui.label(RichText::new(e).color(ui.visuals().error_fg_color));
+                    ui.label(RichText::new(e).color(theme::ERROR));
                 }
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let mut submit = |install: bool| match SourceRef::parse(&d.input) {
                         Ok(source) => {
@@ -2101,7 +2633,7 @@ impl App {
                                     id: String::new(),
                                     name,
                                     author: d.author.trim().to_string(),
-                                    description: String::new(),
+                                    description: d.description.trim().to_string(),
                                     source,
                                     tags: vec![],
                                     variants: vec![],
@@ -2112,7 +2644,7 @@ impl App {
                         }
                         Err(e) => d.error = Some(format!("{e:#}")),
                     };
-                    if ui.button(t("btn.add_and_install")).clicked() {
+                    if theme::primary(ui, &t("btn.add_and_install")).clicked() {
                         submit(true);
                     }
                     if ui.button(t("btn.add")).clicked() {
@@ -2120,11 +2652,48 @@ impl App {
                     }
                 });
             });
-        if let Some((entry, install)) = result {
+        if let Some((entry, reselect)) = open_existing {
+            self.add_source = None;
+            self.actions.push(Action::OpenInstall(entry, reselect));
+        } else if let Some((entry, install)) = result {
             self.add_source = None;
             self.actions.push(Action::AddSource(entry, install));
         } else if !open {
             self.add_source = None;
+        } else if let Some(source) = fetch {
+            let settings = self.settings.clone();
+            let client = self.client.clone();
+            self.worker.spawn(t("job.source_info"), move |em| {
+                let key = source.key();
+                let r = crate::providers::info::fetch(&source, &settings, &client).map_err(|e| format!("{e:#}"));
+                em.send(Event::SourceInfo(key, r));
+                Ok(None)
+            });
+        }
+    }
+
+    /// Fill the empty (or still automatic) fields of "Add a source" with the fetched info.
+    fn apply_source_info(&mut self, key: String, r: Result<crate::providers::info::SourceInfo, String>) {
+        let Some(d) = &mut self.add_source else { return };
+        if d.requested_key.as_deref() != Some(key.as_str()) {
+            return; // the address changed since
+        }
+        d.loading = false;
+        match r {
+            Ok(info) => {
+                d.fetched_key = Some(key);
+                for (field, auto, value) in [
+                    (&mut d.name, &mut d.name_auto, info.name),
+                    (&mut d.author, &mut d.author_auto, info.author),
+                    (&mut d.description, &mut d.description_auto, info.description),
+                ] {
+                    if !value.is_empty() && (*auto || field.trim().is_empty()) {
+                        *field = value;
+                        *auto = true;
+                    }
+                }
+            }
+            Err(e) => d.info_error = Some(e),
         }
     }
 
@@ -2161,6 +2730,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_events();
         let ctx = ui.ctx().clone();
+        self.thumbs.poll(&ctx);
 
         let bar = egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(12, 4));
         egui::Panel::top("top").frame(bar).show(ui, |ui| self.top_bar(ui));
@@ -2207,6 +2777,7 @@ impl eframe::App for App {
         self.add_source_window(&ctx);
         self.link_window(&ctx);
         self.confirm_window(&ctx);
+        self.conflicts_window(&ctx);
         self.lightbox_window(&ctx);
 
         for a in std::mem::take(&mut self.actions) {
@@ -2243,35 +2814,34 @@ fn row_background(ui: &egui::Ui, rect: egui::Rect, selected: bool, hovered: bool
     }
 }
 
-/// Floating label under the pointer while a mod is dragged, and auto-scroll near the edges.
-fn drag_feedback(ui: &egui::Ui, name: &str) {
-    let ctx = ui.ctx();
-    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
-    let Some(pos) = ctx.pointer_latest_pos() else { return };
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag_ghost")));
-    let galley = painter.layout_no_wrap(name.to_string(), egui::FontId::proportional(14.5), theme::TEXT);
-    let rect = egui::Rect::from_min_size(pos + vec2(16.0, 8.0), galley.size() + vec2(24.0, 14.0));
-    painter.rect(rect, CornerRadius::same(2), theme::SURFACE_HI, Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
-    painter.galley(rect.min + vec2(12.0, 7.0), galley, theme::TEXT);
-
+/// Scroll the list when a dragged row is near its top or bottom edge.
+fn autoscroll(ui: &egui::Ui, pos: egui::Pos2) {
     let clip = ui.clip_rect();
-    let edge = 48.0;
+    let edge = 40.0;
+    // positive delta = content moves down = view scrolls up
     if pos.y < clip.top() + edge {
-        ui.scroll_with_delta(vec2(0.0, 12.0));
+        ui.scroll_with_delta(vec2(0.0, 8.0));
     } else if pos.y > clip.bottom() - edge {
-        ui.scroll_with_delta(vec2(0.0, -12.0));
+        ui.scroll_with_delta(vec2(0.0, -8.0));
     }
-    ctx.request_repaint();
 }
 
-/// Conflicts of one mod (all its paks), grouped by the other mod / pak.
+/// Conflicts of one mod (all its paks) with another mod / pak.
 struct ConflictGroup {
     name: String,
     /// Installed mod owning the other pak (None = manual pak).
     mod_key: Option<String>,
     /// This mod is loaded after the other one: its assets are used.
     wins: bool,
-    assets: Vec<String>,
+    assets: Vec<SharedAsset>,
+}
+
+struct SharedAsset {
+    /// Display path (`UI/Menus/Foo`).
+    name: String,
+    /// (pak file, full stem in the pak) on each side, for previews.
+    mine: Option<(PathBuf, String)>,
+    theirs: Option<(PathBuf, String)>,
 }
 
 fn owner(st: &State, file: &str) -> (String, String, Option<String>) {
@@ -2283,32 +2853,33 @@ fn owner(st: &State, file: &str) -> (String, String, Option<String>) {
     (format!("pak:{file}"), file.to_string(), None)
 }
 
-fn group_conflicts<'a>(list: impl Iterator<Item = &'a Conflict>, own: &HashSet<String>, st: &State) -> Vec<ConflictGroup> {
-    let mut map: BTreeMap<String, ConflictGroup> = BTreeMap::new();
-    for c in list {
-        if own.contains(&c.other) {
-            continue;
+fn impact_of<'a>(st: &'a State, file: &str) -> Option<&'a Impact> {
+    for m in &st.mods {
+        if let Some(p) = m.paks.iter().find(|p| p.deployed.as_deref() == Some(file)) {
+            return Some(&p.impact);
         }
-        let (id, name, mod_key) = owner(st, &c.other);
-        let g = map.entry(id).or_insert_with(|| ConflictGroup { name, mod_key, wins: c.wins, assets: vec![] });
-        g.assets.extend(c.assets.iter().cloned());
     }
-    let mut v: Vec<ConflictGroup> = map
-        .into_values()
-        .map(|mut g| {
-            g.assets.sort();
-            g.assets.dedup();
-            g
-        })
-        .collect();
-    v.sort_by(|a, b| b.assets.len().cmp(&a.assets.len()).then_with(|| a.name.cmp(&b.name)));
-    v
+    st.manual.get(file).map(|m| &m.impact)
 }
 
-fn mod_conflicts(m: &InstalledMod, conflicts: &BTreeMap<String, Vec<Conflict>>, st: &State) -> Vec<ConflictGroup> {
-    let own: HashSet<String> = m.paks.iter().filter_map(|p| p.deployed.clone()).collect();
-    let list = own.iter().filter_map(|d| conflicts.get(d)).flatten();
-    group_conflicts(list, &own, st)
+/// Path in the pak (without extension) of a display stem.
+fn full_stem(imp: &Impact, display: &str) -> Option<String> {
+    imp.assets
+        .keys()
+        .find(|k| manager::asset_stem(k).eq_ignore_ascii_case(display))
+        .map(|k| k.rsplit_once('.').map_or(k.as_str(), |(s, _)| s).to_string())
+}
+
+/// Number of other mods / paks a mod conflicts with (cheap, for the list).
+fn conflict_count(m: &InstalledMod, conflicts: &BTreeMap<String, Vec<Conflict>>, st: &State) -> usize {
+    let own: HashSet<&str> = m.paks.iter().filter_map(|p| p.deployed.as_deref()).collect();
+    own.iter()
+        .filter_map(|d| conflicts.get(*d))
+        .flatten()
+        .filter(|c| !own.contains(c.other.as_str()))
+        .map(|c| owner(st, &c.other).0)
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 /// Per asset (lowercase stem): which other mod overrides it, or which one it overrides.
@@ -2328,30 +2899,34 @@ fn asset_notes(list: Option<&Vec<Conflict>>, own: &HashSet<String>, st: &State) 
     out
 }
 
-fn asset_line(ui: &mut egui::Ui, text: &str, note: Option<(String, Color32)>) -> egui::Response {
-    ui.horizontal(|ui| {
-        let color = if note.as_ref().is_some_and(|(_, c)| *c == theme::WARN) { theme::WARN } else { theme::TEXT };
-        let r = ui.label(RichText::new(text).monospace().size(12.0).color(color));
-        if let Some((n, c)) = note {
-            ui.label(RichText::new(n).small().color(c));
+/// Transparent-background pattern behind texture previews.
+fn checkerboard(ui: &egui::Ui, rect: egui::Rect) {
+    let p = ui.painter().with_clip_rect(rect);
+    p.rect_filled(rect, CornerRadius::ZERO, Color32::from_gray(38));
+    let cell = 8.0;
+    let (nx, ny) = ((rect.width() / cell).ceil() as i32, (rect.height() / cell).ceil() as i32);
+    for y in 0..ny {
+        for x in 0..nx {
+            if (x + y) % 2 == 0 {
+                let min = rect.min + vec2(x as f32 * cell, y as f32 * cell);
+                p.rect_filled(egui::Rect::from_min_size(min, vec2(cell, cell)), CornerRadius::ZERO, Color32::from_gray(52));
+            }
         }
-        r
-    })
-    .inner
+    }
 }
 
 #[derive(Default)]
 struct AssetNode {
     dirs: BTreeMap<String, AssetNode>,
-    /// (file name, full stem)
-    files: Vec<(String, String)>,
+    /// (file name, display stem, full stem in the pak)
+    files: Vec<(String, String, String)>,
     count: usize,
 }
 
 impl AssetNode {
-    fn build(stems: &[String]) -> Self {
+    fn build(stems: &[(String, String)]) -> Self {
         let mut root = Self::default();
-        for s in stems {
+        for (s, full) in stems {
             let parts: Vec<&str> = s.split('/').collect();
             let mut n = &mut root;
             n.count += 1;
@@ -2359,28 +2934,9 @@ impl AssetNode {
                 n = n.dirs.entry((*d).to_string()).or_default();
                 n.count += 1;
             }
-            n.files.push((parts[parts.len() - 1].to_string(), s.clone()));
+            n.files.push((parts[parts.len() - 1].to_string(), s.clone(), full.clone()));
         }
         root
-    }
-
-    fn show(&self, ui: &mut egui::Ui, id: &str, note: &dyn Fn(&str) -> Option<(String, Color32)>) {
-        for (name, child) in &self.dirs {
-            // collapse single-folder chains: UI/Textures/Icons
-            let mut label = name.clone();
-            let mut c = child;
-            while c.files.is_empty() && c.dirs.len() == 1 {
-                let (n2, c2) = c.dirs.iter().next().expect("one dir");
-                label = format!("{label}/{n2}");
-                c = c2;
-            }
-            egui::CollapsingHeader::new(RichText::new(format!("{label}   {}", c.count)).size(13.0))
-                .id_salt((id, &label))
-                .show(ui, |ui| c.show(ui, id, note));
-        }
-        for (name, full) in &self.files {
-            asset_line(ui, name, note(full)).on_hover_text(full);
-        }
     }
 }
 

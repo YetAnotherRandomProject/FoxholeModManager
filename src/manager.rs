@@ -179,8 +179,11 @@ pub fn acknowledge(ctx: &Ctx, shared: &Shared, target: AckTarget) -> Result<()> 
 
 // ---------------------------------------------------------------- fetching
 
+/// Files offered by a source, keeping only those that can be a Foxhole mod.
 pub fn fetch_release(ctx: &Ctx, entry: &ModEntry) -> Result<Release> {
-    providers::for_source(&entry.source, &ctx.settings, ctx.client.clone()).fetch()
+    let mut r = providers::for_source(&entry.source, &ctx.settings, ctx.client.clone()).fetch()?;
+    r.files.retain(|f| providers::is_supported_name(&f.name));
+    Ok(r)
 }
 
 // ---------------------------------------------------------------- install
@@ -432,7 +435,7 @@ pub fn extract_paks(file: &Path, out: &Path) -> Result<Vec<(String, PathBuf)>> {
                 continue;
             };
             let label = inner.to_string_lossy().replace('\\', "/");
-            if !label.to_lowercase().ends_with(".pak") || label.starts_with("__MACOSX/") {
+            if !providers::is_pak_name(&label) || label.starts_with("__MACOSX/") {
                 continue;
             }
             let fname = sanitize(&game::file_name(&inner));
@@ -446,6 +449,9 @@ pub fn extract_paks(file: &Path, out: &Path) -> Result<Vec<(String, PathBuf)>> {
             let mut w = std::fs::File::create(&dest)?;
             std::io::copy(&mut entry, &mut w)?;
             result.push((label, dest));
+        }
+        if result.is_empty() {
+            bail!("the archive contains no Foxhole mod (.pak file)");
         }
         return Ok(result);
     }
@@ -626,6 +632,13 @@ pub fn check_updates(ctx: &Ctx, shared: &Shared, keys: &[String], catalog: &[Mod
         let Some(mm) = st.get_mut(key) else { continue };
         if !missing.is_empty() {
             mm.attention = Some(tf("attention.missing_files", &[("files", &missing.join(", "))]));
+        } else {
+            // the files are available again: drop an earlier "missing files" warning
+            let template = tf("attention.missing_files", &[("files", &"\u{1}")]);
+            let head = template.split('\u{1}').next().unwrap_or_default();
+            if !head.is_empty() && mm.attention.as_deref().is_some_and(|a| a.starts_with(head)) {
+                mm.attention = None;
+            }
         }
         let file_set_changed = wanted.len() != m.files.len();
         if !changed.is_empty() || !missing.is_empty() || file_set_changed {
@@ -1058,7 +1071,7 @@ mod tests {
         // sources: mod A as a bare pak, mod A again inside a zip (2 variants in folders)
         let src = root.join("src");
         std::fs::create_dir_all(&src).unwrap();
-        std::fs::copy(&a, src.join("ChadBlue.pak")).unwrap();
+        std::fs::copy(&a, src.join("War-WindowsNoEditor_ChadBlue.pak")).unwrap();
         {
             let f = std::fs::File::create(src.join("variants.zip")).unwrap();
             let mut z = zip::ZipWriter::new(f);
@@ -1101,7 +1114,7 @@ mod tests {
         check_game_impact(&ctx, &shared).unwrap();
         assert_eq!(lock(&shared).manual.len(), 1);
 
-        install_local("ChadBlue.pak");
+        install_local("War-WindowsNoEditor_ChadBlue.pak");
         install_local("variants.zip");
         let names = |dir: &Path| {
             let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| game::file_name(&e.unwrap().path())).collect();
@@ -1189,13 +1202,13 @@ mod tests {
         assert!(!paks.join("War-WindowsNoEditor_SimpleRed_v3.pak").exists());
 
         // link the imported mod to a "source": replaces it at the same position
-        std::fs::copy(&b, src.join("SimpleRedSource.pak")).unwrap();
+        std::fs::copy(&b, src.join("War-WindowsNoEditor_SimpleRedSource.pak")).unwrap();
         let entry = ModEntry {
             id: String::new(),
             name: "Simple Red".into(),
             author: String::new(),
             description: String::new(),
-            source: SourceRef::Local { path: src.join("SimpleRedSource.pak") },
+            source: SourceRef::Local { path: src.join("War-WindowsNoEditor_SimpleRedSource.pak") },
             tags: vec![],
             variants: vec![],
             user: true,

@@ -209,6 +209,8 @@ pub enum Icon {
     Trash,
     Refresh,
     Folder,
+    ChevronLeft,
+    ChevronRight,
 }
 
 /// Square icon button, painted with lines.
@@ -238,6 +240,14 @@ pub fn paint_icon(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
                 }
             }
         }
+        Icon::ChevronLeft => {
+            p.line_segment([at(0.75, 0.0), at(0.25, 0.5)], Stroke::new(2.5, color));
+            p.line_segment([at(0.25, 0.5), at(0.75, 1.0)], Stroke::new(2.5, color));
+        }
+        Icon::ChevronRight => {
+            p.line_segment([at(0.25, 0.0), at(0.75, 0.5)], Stroke::new(2.5, color));
+            p.line_segment([at(0.75, 0.5), at(0.25, 1.0)], Stroke::new(2.5, color));
+        }
         Icon::Trash => {
             p.line_segment([at(0.0, 0.15), at(1.0, 0.15)], s);
             p.line_segment([at(0.35, 0.0), at(0.65, 0.0)], s);
@@ -246,18 +256,21 @@ pub fn paint_icon(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
             p.line_segment([at(0.2, 1.0), at(0.8, 1.0)], s);
         }
         Icon::Refresh => {
+            // open circle with a filled arrow head at its end, following the arc
             let c = r.center();
-            let rad = r.width() * 0.5;
-            let pts: Vec<Pos2> = (0..=20)
-                .map(|i| {
-                    let a = 0.6 + i as f32 / 20.0 * 5.0;
-                    c + Vec2::angled(a) * rad
-                })
-                .collect();
-            let end = *pts.last().unwrap();
+            let rad = r.width() * 0.45;
+            let (start, sweep) = (-1.2_f32, 4.9_f32);
+            let pts: Vec<Pos2> = (0..=24).map(|i| c + Vec2::angled(start + sweep * i as f32 / 24.0) * rad).collect();
             p.add(egui::Shape::line(pts, s));
-            p.line_segment([end, end + vec2(1.0, -4.0)], s);
-            p.line_segment([end, end + vec2(4.0, 1.0)], s);
+            let a = start + sweep;
+            let end = c + Vec2::angled(a) * rad;
+            let tangent = vec2(-a.sin(), a.cos());
+            let radial = Vec2::angled(a);
+            p.add(egui::Shape::convex_polygon(
+                vec![end + tangent * 3.5, end - radial * 3.2, end + radial * 3.2],
+                color,
+                Stroke::NONE,
+            ));
         }
         Icon::Folder => {
             p.line_segment([at(0.0, 0.1), at(0.4, 0.1)], s);
@@ -272,20 +285,25 @@ pub fn paint_icon(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
 
 /// Square checkbox without label, drawn to match the theme.
 pub fn toggle(ui: &mut Ui, on: bool, hover: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-    let r = Rect::from_center_size(rect.center(), vec2(16.0, 16.0));
+    // On/off switch: square track, sliding knob (animated), accent when on.
+    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::click());
+    let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.12);
+    let track = Rect::from_center_size(rect.center(), vec2(38.0, 20.0));
+    let off_fill = if resp.hovered() { rgb(0x3a, 0x41, 0x49) } else { rgb(0x30, 0x36, 0x3d) };
+    let fill = lerp_color(off_fill, ACCENT, t);
     let p = ui.painter();
-    if on {
-        p.rect_filled(r, CornerRadius::same(2), ACCENT);
-        let c = rgb(0x1a, 0x12, 0x05);
-        let s = Stroke::new(2.0, c);
-        p.line_segment([pos2(r.left() + 3.5, r.center().y), pos2(r.left() + 6.5, r.bottom() - 4.0)], s);
-        p.line_segment([pos2(r.left() + 6.5, r.bottom() - 4.0), pos2(r.right() - 3.0, r.top() + 4.0)], s);
-    } else {
-        let border = if resp.hovered() { TEXT } else { rgb(0x5a, 0x62, 0x6c) };
-        p.rect(r, CornerRadius::same(2), Color32::TRANSPARENT, Stroke::new(1.5, border), StrokeKind::Inside);
-    }
+    p.rect(track, CornerRadius::same(3), fill, Stroke::new(1.0, lerp_color(rgb(0x45, 0x4c, 0x55), ACCENT, t)), StrokeKind::Inside);
+    let knob_w = 16.0;
+    let x = egui::lerp(track.left() + 2.0 + knob_w / 2.0..=track.right() - 2.0 - knob_w / 2.0, t);
+    let knob = Rect::from_center_size(pos2(x, track.center().y), vec2(knob_w, 16.0));
+    let knob_fill = lerp_color(rgb(0x9a, 0xa2, 0xab), rgb(0x1a, 0x12, 0x05), t);
+    p.rect_filled(knob, CornerRadius::same(2), if resp.hovered() && t < 0.5 { TEXT } else { knob_fill });
     if hover.is_empty() { resp } else { resp.on_hover_text(hover) }
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
 /// Flat tab with an accent underline when selected.

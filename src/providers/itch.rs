@@ -191,7 +191,9 @@ impl Itch {
 /// Parse the upload list of an itch.io page.
 fn parse_uploads(html: &str) -> Result<Vec<RemoteFile>> {
     let id_re = Regex::new(r#"data-upload_id="(\d+)""#)?;
-    let name_re = Regex::new(r#"<strong title="([^"]*)" class="name""#)?;
+    // attributes come in either order: <strong class="name" title="x.pak">x.pak</strong>
+    let name_re = Regex::new(r#"<strong\b[^>]*\bclass="name"[^>]*>([^<]*)</strong>"#)?;
+    let title_re = Regex::new(r#"<strong\b[^>]*\btitle="([^"]*)"[^>]*\bclass="name""#)?;
     let size_re = Regex::new(r#"<span class="file_size"><span>([^<]*)</span>"#)?;
     let date_re = Regex::new(r#"<div class="upload_date"><abbr title="([^"]*)""#)?;
     let mut files = Vec::new();
@@ -201,7 +203,9 @@ fn parse_uploads(html: &str) -> Result<Vec<RemoteFile>> {
         };
         let name = name_re
             .captures(block)
-            .map(|c| html_unescape(&c[1]))
+            .map(|c| html_unescape(c[1].trim()))
+            .filter(|n| !n.is_empty())
+            .or_else(|| title_re.captures(block).map(|c| html_unescape(&c[1])))
             .unwrap_or_else(|| format!("upload {id}"));
         let size_text = size_re.captures(block).map(|c| c[1].to_string());
         let date = date_re.captures(block).map(|c| c[1].to_string());
@@ -264,9 +268,10 @@ mod tests {
 
     #[test]
     fn parses_upload_list() {
-        let html = r#"<div class="upload"><a data-upload_id="18807730" class="button download_btn" href="javascript:void(0);">Download</a><div class="info_column"><div class="upload_name"><strong title="FULLPACKAGE v1.2.1" class="name">FULLPACKAGE v1.2.1</strong> <span class="file_size"><span>13 MB</span></span> <span class="download_platforms"></span></div><div class="upload_date"><abbr title="14 August 2026 @ 22:34 UTC"><span aria-hidden="true" class="icon icon-stopwatch"></span> Aug 14, 2026</abbr></div></div></div><div class="upload"><a data-upload_id="18807724" class="button download_btn">Download</a><div class="info_column"><div class="upload_name"><strong title="ACTION &amp; BUTTONS" class="name">x</strong></div></div></div>"#;
+        let html = r#"<div class="upload"><a data-upload_id="18807730" class="button download_btn" href="javascript:void(0);">Download</a><div class="info_column"><div class="upload_name"><strong title="FULLPACKAGE v1.2.1" class="name">FULLPACKAGE v1.2.1</strong> <span class="file_size"><span>13 MB</span></span> <span class="download_platforms"></span></div><div class="upload_date"><abbr title="14 August 2026 @ 22:34 UTC"><span aria-hidden="true" class="icon icon-stopwatch"></span> Aug 14, 2026</abbr></div></div></div><div class="upload"><a data-upload_id="18807724" class="button download_btn">Download</a><div class="info_column"><div class="upload_name"><strong title="ACTION &amp; BUTTONS" class="name">ACTION &amp; BUTTONS</strong></div></div></div><div class="upload"><a href="javascript:void(0);" class="button download_btn" data-upload_id="17930978">Download</a><div class="info_column"><div class="upload_name"><strong class="name" title="War-WindowsNoEditor_WardenTankFlags64.pak">War-WindowsNoEditor_WardenTankFlags64.pak</strong> <span class="file_size"><span>42 MB</span></span></div></div></div>"#;
         let f = parse_uploads(html).unwrap();
-        assert_eq!(f.len(), 2);
+        assert_eq!(f.len(), 3);
+        assert_eq!(f[2].name, "War-WindowsNoEditor_WardenTankFlags64.pak");
         assert_eq!(f[0].id, "18807730");
         assert_eq!(f[0].name, "FULLPACKAGE v1.2.1");
         assert_eq!(f[0].size_text.as_deref(), Some("13 MB"));
@@ -300,3 +305,4 @@ mod tests {
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }
 }
+

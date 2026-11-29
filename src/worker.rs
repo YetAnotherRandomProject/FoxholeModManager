@@ -17,6 +17,10 @@ pub enum Event {
     AppUpdate(Option<AppRelease>),
     /// Presentation images of a mod page were downloaded (page url, local files).
     Media(String, Result<Vec<std::path::PathBuf>, String>),
+    /// Name / author / description of a source being added (source key, info).
+    SourceInfo(String, Result<crate::providers::info::SourceInfo, String>),
+    /// Result of the background check of the sources.
+    SourceChecks(std::collections::BTreeMap<String, crate::sourcecheck::Check>),
     /// The game impact check finished: number of affected paks.
     Impact(usize),
     /// The app must close (self-update started).
