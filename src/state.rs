@@ -110,7 +110,14 @@ pub struct InstalledPak {
     pub deployed: Option<String>,
     #[serde(default)]
     pub impact: Impact,
+    /// Assets left out of the deployed copy (paths in the pak without extension).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
+    /// `excluded` when the deployed copy was written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deployed_excluded: Vec<String>,
 }
+
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ManualPak {

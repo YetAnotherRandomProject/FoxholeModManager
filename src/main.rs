@@ -4,6 +4,7 @@
 mod app;
 mod baseassets;
 mod config;
+mod deps;
 mod downloads;
 mod game;
 mod http;

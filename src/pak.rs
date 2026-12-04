@@ -20,6 +20,10 @@ const MAX_ENTRY_SIZE: u64 = 256 * 1024 * 1024;
 pub struct PakEntry {
     /// Full virtual path, e.g. `War/Content/Textures/UI/Foo.uasset`.
     pub path: String,
+    /// Name as written in the index (relative to the mount point).
+    name: String,
+    /// Index record after the name, as read (to write it back).
+    record: Vec<u8>,
     pub size: u64,
     pub uncompressed_size: u64,
     pub sha1: [u8; 20],
@@ -53,6 +57,10 @@ pub struct PakIndex {
     /// Compression method names of the footer (v8+), method `n` = `compression[n - 1]`.
     pub compression: Vec<String>,
     compression_u8: bool,
+    /// End of the file from the start of the footer (to write it back), and where the
+    /// magic is in it.
+    footer: Vec<u8>,
+    footer_magic: usize,
 }
 
 impl PakIndex {
@@ -131,6 +139,7 @@ pub fn read_index(path: &Path) -> Result<PakIndex> {
     let mut entries = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let name = c.fstring()?;
+        let record_start = c.p;
         let offset = c.u64()?;
         let size = c.u64()?;
         let uncompressed_size = c.u64()?;
@@ -155,8 +164,11 @@ pub fn read_index(path: &Path) -> Result<PakIndex> {
             encrypted = c.u8()? != 0;
             c.u32()?; // compression block size
         }
+        let record = buf[record_start..c.p].to_vec();
         entries.push(PakEntry {
             path: format!("{prefix}{name}"),
+            name,
+            record,
             size,
             uncompressed_size,
             sha1,
@@ -166,12 +178,16 @@ pub fn read_index(path: &Path) -> Result<PakIndex> {
             encrypted,
         });
     }
+    // v7+: encryption key guid (16) and `encrypted index` flag (1) before the magic
+    let footer_start = if version >= 7 { pos.saturating_sub(17) } else { pos };
     Ok(PakIndex {
         version,
         mount_point,
         entries,
         compression,
         compression_u8,
+        footer: tail[footer_start..].to_vec(),
+        footer_magic: pos - footer_start,
     })
 }
 
@@ -241,6 +257,85 @@ impl PakIndex {
     }
 }
 
+/// Copy of the pak `src` without the entries `keep` rejects, written to `dst`.
+/// Entries are copied as they are (no recompression); only their position changes.
+/// Returns the number of entries kept.
+pub fn write_filtered(src: &Path, dst: &Path, keep: impl Fn(&PakEntry) -> bool) -> Result<usize> {
+    use sha1::{Digest, Sha1};
+    use std::io::Write;
+    let idx = read_index(src)?;
+    let mut input = BufReader::new(File::open(src).with_context(|| format!("open {}", src.display()))?);
+    let mut out = std::io::BufWriter::new(File::create(dst).with_context(|| format!("create {}", dst.display()))?);
+    let mut index = Vec::new();
+    put_fstring(&mut index, &idx.mount_point);
+    let kept: Vec<&PakEntry> = idx.entries.iter().filter(|e| keep(e)).collect();
+    index.extend_from_slice(&(kept.len() as u32).to_le_bytes());
+    let mut pos = 0u64;
+    for e in &kept {
+        let header = idx.record_size(e);
+        let mut data = vec![0u8; (header + e.size) as usize];
+        input.seek(SeekFrom::Start(e.offset))?;
+        input.read_exact(&mut data).with_context(|| format!("{}: truncated", e.path))?;
+        let mut record = e.record.clone();
+        record[..8].copy_from_slice(&pos.to_le_bytes());
+        // before v5, compressed blocks are located from the start of the file
+        if idx.version < 5 && e.compression != 0 {
+            let delta = pos.wrapping_sub(e.offset);
+            idx.shift_blocks(&mut record, delta)?;
+            idx.shift_blocks(&mut data[..header as usize], delta)?;
+        }
+        out.write_all(&data)?;
+        put_fstring(&mut index, &e.name);
+        index.extend_from_slice(&record);
+        pos += data.len() as u64;
+    }
+    out.write_all(&index)?;
+    let mut footer = idx.footer.clone();
+    let m = idx.footer_magic;
+    footer[m + 8..m + 16].copy_from_slice(&pos.to_le_bytes());
+    footer[m + 16..m + 24].copy_from_slice(&(index.len() as u64).to_le_bytes());
+    footer[m + 24..m + 44].copy_from_slice(Sha1::digest(&index).as_slice());
+    out.write_all(&footer)?;
+    out.flush()?;
+    Ok(kept.len())
+}
+
+fn put_fstring(out: &mut Vec<u8>, s: &str) {
+    if s.is_empty() {
+        out.extend_from_slice(&0i32.to_le_bytes());
+    } else if s.is_ascii() {
+        out.extend_from_slice(&(s.len() as i32 + 1).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+        out.push(0);
+    } else {
+        let units: Vec<u16> = s.encode_utf16().chain([0]).collect();
+        out.extend_from_slice(&(-(units.len() as i32)).to_le_bytes());
+        for u in units {
+            out.extend_from_slice(&u.to_le_bytes());
+        }
+    }
+}
+
+impl PakIndex {
+    /// Add `delta` (wrapping) to the compressed block offsets of an entry record.
+    fn shift_blocks(&self, record: &mut [u8], delta: u64) -> Result<()> {
+        let mut p = 8 + 8 + 8 + if self.compression_u8 { 1 } else { 4 } + 20;
+        if self.version == 1 {
+            p += 8;
+        }
+        let n = record.get(p..p + 4).context("corrupt pak record")?;
+        let n = u32::from_le_bytes(n.try_into()?) as usize;
+        p += 4;
+        for _ in 0..n * 2 {
+            let v = record.get_mut(p..p + 8).context("corrupt pak record")?;
+            let x = u64::from_le_bytes((&*v).try_into()?).wrapping_add(delta);
+            v.copy_from_slice(&x.to_le_bytes());
+            p += 8;
+        }
+        Ok(())
+    }
+}
+
 /// `../../../` is the usual mount point (engine root); strip it so paths compare across paks.
 fn normalize_mount(m: &str) -> String {
     let mut s = m.replace('\\', "/");
@@ -304,6 +399,43 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rewriting a pak with every entry gives the same file; without some entries,
+    /// the others read the same as in the original.
+    /// `FMM_TEST_PAKS=<Paks dir> cargo test filtered_copy -- --nocapture`
+    #[test]
+    fn filtered_copy() {
+        let Ok(dir) = std::env::var("FMM_TEST_PAKS") else {
+            return;
+        };
+        let out = std::env::temp_dir().join("fmm_filtered.pak");
+        let (mut same, mut checked) = (0, 0);
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            if p.extension().is_none_or(|x| x != "pak") || crate::game::is_base_pak(&name) {
+                continue;
+            }
+            let Ok(idx) = read_index(&p) else { continue };
+            write_filtered(&p, &out, |_| true).unwrap();
+            if std::fs::read(&p).unwrap() == std::fs::read(&out).unwrap() {
+                same += 1;
+            } else {
+                println!("{name}: full copy differs from the original");
+            }
+            // drop every other entry, the others must read the same
+            let dropped: Vec<String> = idx.entries.iter().step_by(2).map(|e| e.path.clone()).collect();
+            let n = write_filtered(&p, &out, |e| !dropped.contains(&e.path)).unwrap();
+            let copy = read_index(&out).unwrap();
+            assert_eq!(copy.entries.len(), n);
+            for ce in &copy.entries {
+                let oe = idx.find(&ce.path).unwrap();
+                assert_eq!(idx.read(&p, oe).unwrap(), copy.read(&out, ce).unwrap(), "{name}: {}", ce.path);
+            }
+            checked += 1;
+        }
+        println!("{checked} paks checked, {same} identical full copies");
+    }
 
     /// Run with `FMM_TEST_PAKS=<Paks dir> cargo test -- --nocapture`.
     #[test]

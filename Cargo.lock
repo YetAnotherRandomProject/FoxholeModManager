@@ -24,6 +24,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha1",
  "texture2ddecoder",
  "windows-sys 0.61.2",
  "winreg",

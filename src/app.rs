@@ -114,10 +114,27 @@ struct AssetSearch {
     focus: bool,
 }
 
+/// Disabling (or enabling again) assets of a mod that others of the mod depend on.
+struct ExcludeDialog {
+    key: String,
+    pak: usize,
+    /// Assets the user picked (paths without extension).
+    stems: Vec<String>,
+    /// Assets that go with them.
+    extra: Vec<String>,
+    exclude: bool,
+    /// Opened from the asset search window.
+    in_search: bool,
+}
+
 /// A mod (or manual pak) containing an asset that matches the search.
 struct AssetHit {
     owner: String,
     sel: Sel,
+    /// Mod key and pak index, for a managed mod (its assets can be disabled).
+    pak_ref: Option<(String, usize)>,
+    /// The asset is disabled in this mod.
+    excluded: bool,
     pak: PathBuf,
     /// Path without extension, as in the pak.
     full: String,
@@ -184,6 +201,8 @@ enum Action {
     UninstallMany(Vec<String>),
     ManualDeleteMany(Vec<String>),
     TogglePak(String, usize, bool),
+    /// Disable (true) or enable again assets of a pak of a mod: key, pak index, stems.
+    SetExcluded(String, usize, Vec<String>, bool),
     /// Move a mod just above (true) or below (false) another one.
     Reorder(String, String, bool),
     Ack(AckTarget),
@@ -252,6 +271,9 @@ pub struct App {
     /// Asset shown in the comparison window.
     compare: Option<Compare>,
     asset_search: Option<AssetSearch>,
+    exclude_dialog: Option<ExcludeDialog>,
+    /// References between the assets of a pak, read on demand.
+    deps_cache: HashMap<PathBuf, (Option<std::time::SystemTime>, Arc<crate::deps::Deps>)>,
     show_itch_key: bool,
     new_registry: String,
     game_dir_text: String,
@@ -330,6 +352,8 @@ impl App {
             base_assets: BaseLoad::Idle,
             compare: None,
             asset_search: None,
+            exclude_dialog: None,
+            deps_cache: HashMap::new(),
             show_itch_key: false,
             new_registry: String::new(),
             impact_affected: 0,
@@ -830,6 +854,18 @@ impl App {
                     }
                     if let Some(m) = st.get_mut(&key) {
                         m.attention = None;
+                    }
+                })?;
+                Ok(None)
+            }),
+            Action::SetExcluded(key, i, stems, exclude) => self.spawn_op(t("job.applying"), move |ctx, sh, _| {
+                manager::apply(ctx, sh, |st| {
+                    if let Some(p) = st.get_mut(&key).and_then(|m| m.paks.get_mut(i)) {
+                        p.excluded.retain(|x| !stems.iter().any(|s| s.eq_ignore_ascii_case(x)));
+                        if exclude {
+                            p.excluded.extend(stems);
+                            p.excluded.sort();
+                        }
                     }
                 })?;
                 Ok(None)
@@ -1728,9 +1764,18 @@ impl App {
                         }
                         impact_label(ui, &p.impact);
                     });
+                    if !p.excluded.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(tf("detail.excluded_count", &[("n", &p.excluded.len())])).color(theme::ACCENT));
+                            if ui.small_button(t("btn.include_all")).clicked() {
+                                self.request_exclude(&m.key, j, p.excluded.clone(), false, false);
+                            }
+                        });
+                    }
                     let pak_conflicts = p.deployed.as_ref().and_then(|d| conflicts.get(d));
                     let notes = asset_notes(pak_conflicts, &own, st);
-                    self.assets_view(ui, &format!("{}#{j}", m.key), &p.stored, &p.impact, &notes);
+                    let ctl = PakCtl { key: m.key.clone(), pak: j, excluded: p.excluded.iter().map(|x| x.to_lowercase()).collect() };
+                    self.assets_view(ui, &format!("{}#{j}", m.key), &p.stored, &p.impact, &notes, Some(&ctl));
                 });
             }
         });
@@ -1773,7 +1818,7 @@ impl App {
                 impact_label(ui, &mp.impact);
                 let notes = asset_notes(list, &HashSet::from([name.to_string()]), st);
                 let pak = self.pak_file(st, name).unwrap_or_default();
-                self.assets_view(ui, name, &pak, &mp.impact, &notes);
+                self.assets_view(ui, name, &pak, &mp.impact, &notes, None);
             });
         });
     }
@@ -2047,6 +2092,7 @@ impl App {
         pak: &std::path::Path,
         imp: &Impact,
         notes: &HashMap<String, (String, Color32)>,
+        ctl: Option<&PakCtl>,
     ) {
         // display stem -> full stem in the pak
         let mut stems: Vec<(String, String)> = imp
@@ -2097,7 +2143,7 @@ impl App {
             let found: Vec<&(String, String)> = stems.iter().filter(|s| s.0.to_lowercase().contains(&q)).collect();
             ui.label(theme::weak(tf("detail.assets", &[("n", &found.len())])).small());
             for (display, full) in found.into_iter().take(300) {
-                self.asset_line(ui, pak, display, display, full, note(display), mark(full));
+                self.asset_line(ui, pak, display, display, full, note(display), mark(full), ctl);
             }
             return;
         }
@@ -2106,10 +2152,11 @@ impl App {
             .default_open(stems.len() <= 12)
             .show(ui, |ui| {
                 let tree = AssetNode::build(&stems);
-                self.asset_tree(ui, &tree, id, pak, &note, &mark);
+                self.asset_tree(ui, &tree, id, pak, &note, &mark, ctl);
             });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn asset_tree(
         &mut self,
         ui: &mut egui::Ui,
@@ -2118,6 +2165,7 @@ impl App {
         pak: &std::path::Path,
         note: &dyn Fn(&str) -> Option<(String, Color32)>,
         mark: &dyn Fn(&str) -> Option<BaseMark>,
+        ctl: Option<&PakCtl>,
     ) {
         for (name, child) in &node.dirs {
             // collapse single-folder chains: UI/Textures/Icons
@@ -2131,10 +2179,21 @@ impl App {
             egui::CollapsingHeader::new(RichText::new(format!("{label}   {}", c.count)).size(13.0))
                 .id_salt((id, &label))
                 .default_open(c.count <= 12)
-                .show(ui, |ui| self.asset_tree(ui, c, id, pak, note, mark));
+                .show(ui, |ui| {
+                    if let Some(ctl) = ctl {
+                        let all = c.all_full();
+                        let all_off = all.iter().all(|f| ctl.excluded.contains(&f.to_lowercase()));
+                        let (key, exclude) = if all_off { ("btn.include_folder", false) } else { ("btn.exclude_folder", true) };
+                        if ui.small_button(t(key)).clicked() {
+                            let stems = all.into_iter().filter(|f| ctl.excluded.contains(&f.to_lowercase()) != exclude).collect();
+                            self.request_exclude(&ctl.key, ctl.pak, stems, exclude, false);
+                        }
+                    }
+                    self.asset_tree(ui, c, id, pak, note, mark, ctl)
+                });
         }
         for (name, display, full) in &node.files {
-            self.asset_line(ui, pak, name, display, full, note(display), mark(full)).on_hover_text(display);
+            self.asset_line(ui, pak, name, display, full, note(display), mark(full), ctl).on_hover_text(display);
         }
     }
 
@@ -2148,8 +2207,16 @@ impl App {
         full: &str,
         note: Option<(String, Color32)>,
         mark: Option<BaseMark>,
+        ctl: Option<&PakCtl>,
     ) -> egui::Response {
+        let excluded = ctl.is_some_and(|c| c.excluded.contains(&full.to_lowercase()));
         ui.horizontal(|ui| {
+            if let Some(ctl) = ctl {
+                let mut on = !excluded;
+                if ui.checkbox(&mut on, "").on_hover_text(t("hint.asset_toggle")).changed() {
+                    self.request_exclude(&ctl.key, ctl.pak, vec![full.to_string()], !on, false);
+                }
+            }
             // before -> after, when the mod replaces a texture of the game
             let is_image = matches!(self.thumbs.get(pak, full), Thumb::Ready { .. });
             if let (true, Some(BaseMark::Changed(bp))) = (is_image, &mark) {
@@ -2159,6 +2226,11 @@ impl App {
             self.thumb(ui, pak, full, 40.0, false);
             let color = if note.as_ref().is_some_and(|(_, c)| *c == theme::WARN) { theme::WARN } else { theme::TEXT };
             ui.vertical(|ui| {
+                if excluded {
+                    let r = ui.label(RichText::new(text).monospace().size(12.5).strikethrough().color(theme::TEXT_WEAK));
+                    ui.label(RichText::new(t("asset.excluded")).small().color(theme::ACCENT));
+                    return r;
+                }
                 let r = ui.label(RichText::new(text).monospace().size(12.5).color(color));
                 if let Some((n, c)) = note {
                     ui.label(RichText::new(n).small().color(c));
@@ -2190,6 +2262,114 @@ impl App {
             .inner
         })
         .inner
+    }
+
+    /// References between the assets of a pak (read once).
+    fn deps_of(&mut self, pak: &std::path::Path) -> Arc<crate::deps::Deps> {
+        let modified = std::fs::metadata(pak).and_then(|m| m.modified()).ok();
+        if let Some((t, d)) = self.deps_cache.get(pak)
+            && *t == modified
+        {
+            return d.clone();
+        }
+        let d = Arc::new(crate::deps::Deps::read(pak).unwrap_or_default());
+        self.deps_cache.insert(pak.to_path_buf(), (modified, d.clone()));
+        d
+    }
+
+    /// Disable (or enable again) assets of a pak; asks first when other assets of the mod
+    /// depend on them (or they depend on disabled ones).
+    fn request_exclude(&mut self, key: &str, pak: usize, stems: Vec<String>, exclude: bool, in_search: bool) {
+        if stems.is_empty() {
+            return;
+        }
+        let Some(p) = lock(&self.shared).get(key).and_then(|m| m.paks.get(pak)).cloned() else { return };
+        let deps = self.deps_of(&p.stored);
+        let base = self.base_index();
+        let replaces_original = |s: &str| base.as_ref().is_some_and(|b| b.pak_of(s).is_some());
+        let excluded: HashSet<String> = p.excluded.iter().map(|x| x.to_lowercase()).collect();
+        let extra = if exclude {
+            deps.broken_by_excluding(&stems, &excluded, replaces_original)
+        } else {
+            deps.needed_by_including(&stems, &excluded, replaces_original)
+        };
+        let picked: HashSet<String> = stems.iter().map(|s| s.to_lowercase()).collect();
+        // back to the case used in the pak
+        let mut extra: Vec<String> = p
+            .impact
+            .assets
+            .keys()
+            .map(|a| manager::stem_of(a).to_string())
+            .filter(|s| extra.contains(&s.to_lowercase()) && !picked.contains(&s.to_lowercase()))
+            .collect();
+        extra.sort();
+        extra.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        if extra.is_empty() {
+            self.actions.push(Action::SetExcluded(key.to_string(), pak, stems, exclude));
+        } else {
+            self.exclude_dialog = Some(ExcludeDialog { key: key.to_string(), pak, stems, extra, exclude, in_search });
+        }
+    }
+
+    fn exclude_window(&mut self, ctx: &egui::Context, in_search: bool) {
+        let Some(d) = self.exclude_dialog.take() else { return };
+        if d.in_search != in_search {
+            self.exclude_dialog = Some(d);
+            return;
+        }
+        let stored = lock(&self.shared).get(&d.key).and_then(|m| m.paks.get(d.pak)).map(|p| p.stored.clone());
+        let mut choice: Option<Option<bool>> = None; // Some(Some(all)) / Some(None) = cancel
+        let r = egui::Modal::new(egui::Id::unique(("exclude", in_search))).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            let (title, explain) = if d.exclude {
+                ("excl.title_exclude", "excl.explain_exclude")
+            } else {
+                ("excl.title_include", "excl.explain_include")
+            };
+            ui.label(theme::display(t(title), 17.0).color(theme::TEXT));
+            ui.add_space(4.0);
+            ui.label(t(explain));
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for x in &d.extra {
+                    ui.horizontal(|ui| {
+                        if let Some(pak) = &stored {
+                            self.thumb(ui, pak, x, 32.0, false);
+                        }
+                        ui.label(RichText::new(manager::asset_stem(x)).monospace().size(12.0));
+                    });
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                let (all, only) = if d.exclude {
+                    ("excl.exclude_all", "excl.exclude_only")
+                } else {
+                    ("excl.include_all", "excl.include_only")
+                };
+                if theme::primary(ui, &tf(all, &[("n", &d.extra.len())])).clicked() {
+                    choice = Some(Some(true));
+                }
+                if theme::tinted(ui, &t(only), theme::WARN).clicked() {
+                    choice = Some(Some(false));
+                }
+                if ui.button(t("btn.cancel")).clicked() {
+                    choice = Some(None);
+                }
+            });
+        });
+        match choice {
+            Some(Some(all)) => {
+                let mut stems = d.stems.clone();
+                if all {
+                    stems.extend(d.extra.iter().cloned());
+                }
+                self.actions.push(Action::SetExcluded(d.key.clone(), d.pak, stems, d.exclude));
+            }
+            Some(None) => {}
+            None if r.should_close() => {}
+            None => self.exclude_dialog = Some(d),
+        }
     }
 
     /// Base game asset index; starts reading it on first use.
@@ -2428,11 +2608,13 @@ impl App {
     /// Mods and manual paks containing assets whose path contains `q` (lowercase),
     /// by asset: (display stem, hits in load order, the one used in game first).
     fn search_assets(&self, st: &State, q: &str, include_disabled: bool) -> Vec<(String, Vec<AssetHit>)> {
-        let mut paks: Vec<(String, Sel, PathBuf, Option<String>, &Impact)> = vec![];
+        type Src<'a> = (String, Sel, Option<(String, usize)>, PathBuf, Option<String>, &'a Impact, &'a [String]);
+        let mut paks: Vec<Src> = vec![];
         for m in &st.mods {
-            for p in &m.paks {
+            for (j, p) in m.paks.iter().enumerate() {
                 if p.deployed.is_some() || include_disabled {
-                    paks.push((m.name.clone(), Sel::Mod(m.key.clone()), p.stored.clone(), p.deployed.clone(), &p.impact));
+                    let r = Some((m.key.clone(), j));
+                    paks.push((m.name.clone(), Sel::Mod(m.key.clone()), r, p.stored.clone(), p.deployed.clone(), &p.impact, &p.excluded));
                 }
             }
         }
@@ -2441,12 +2623,12 @@ impl App {
                 && let Some(pak) = self.pak_file(st, name)
             {
                 let deployed = (!mp.parked).then(|| name.clone());
-                paks.push((name.clone(), Sel::Manual(name.clone()), pak, deployed, &mp.impact));
+                paks.push((name.clone(), Sel::Manual(name.clone()), None, pak, deployed, &mp.impact, &[]));
             }
         }
         // lowercase display stem -> (display stem, hits)
         let mut by_asset: BTreeMap<String, (String, Vec<AssetHit>)> = BTreeMap::new();
-        for (owner, sel, pak, deployed, imp) in paks {
+        for (owner, sel, pak_ref, pak, deployed, imp, excluded_list) in paks {
             for a in imp.assets.keys() {
                 let display = manager::asset_stem(a);
                 if !display.to_lowercase().contains(q) {
@@ -2456,8 +2638,10 @@ impl App {
                 if e.1.iter().any(|h| h.pak == pak) {
                     continue; // another file (.uexp...) of the same asset
                 }
-                let full = a.rsplit_once('.').map_or(a.as_str(), |(s, _)| s).to_string();
-                e.1.push(AssetHit { owner: owner.clone(), sel: sel.clone(), pak: pak.clone(), full, deployed: deployed.clone() });
+                let full = manager::stem_of(a).to_string();
+                let excluded = excluded_list.iter().any(|x| x.eq_ignore_ascii_case(&full));
+                let deployed = deployed.clone().filter(|_| !excluded);
+                e.1.push(AssetHit { owner: owner.clone(), sel: sel.clone(), pak_ref: pak_ref.clone(), excluded, pak: pak.clone(), full, deployed });
             }
         }
         let mut out: Vec<(String, Vec<AssetHit>)> = by_asset.into_values().collect();
@@ -2563,7 +2747,9 @@ impl App {
                                             self.select_one(h.sel.clone());
                                             self.tab = Tab::Mods;
                                         }
-                                        let (text, color) = if h.deployed.is_none() {
+                                        let (text, color) = if h.excluded {
+                                            (t("asearch.excluded"), theme::ACCENT)
+                                        } else if h.deployed.is_none() {
                                             (t("asearch.disabled"), theme::TEXT_WEAK)
                                         } else if is_used {
                                             (t("conflict.in_use"), theme::OK)
@@ -2571,7 +2757,15 @@ impl App {
                                             let other = used.clone().unwrap_or_default();
                                             (tf("asearch.overridden", &[("other", &other)]), theme::WARN)
                                         };
-                                        ui.label(RichText::new(text).small().color(color));
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(text).small().color(color));
+                                            if let Some((key, j)) = &h.pak_ref {
+                                                let label = if h.excluded { "btn.include_here" } else { "btn.exclude_here" };
+                                                if ui.small_button(t(label)).on_hover_text(t("hint.asset_toggle")).clicked() {
+                                                    self.request_exclude(key, *j, vec![h.full.clone()], !h.excluded, true);
+                                                }
+                                            }
+                                        });
                                     });
                                 });
                             }
@@ -2584,12 +2778,16 @@ impl App {
                 });
             });
             self.compare_window(&vctx, true);
-            let compare_open = self.compare.is_some();
+            self.exclude_window(&vctx, true);
+            let compare_open = self.compare.is_some() || self.exclude_dialog.is_some();
             ui.input(|i| i.viewport().close_requested() || (!compare_open && i.key_pressed(egui::Key::Escape)))
         });
         if close {
             if self.compare.as_ref().is_some_and(|c| c.in_search) {
                 self.compare = None;
+            }
+            if self.exclude_dialog.as_ref().is_some_and(|d| d.in_search) {
+                self.exclude_dialog = None;
             }
         } else {
             self.asset_search = Some(search);
@@ -3669,7 +3867,8 @@ impl eframe::App for App {
             }
         }
 
-        let modal_open = self.confirm.is_some() || self.lightbox.is_some() || self.compare.is_some();
+        let modal_open =
+            self.confirm.is_some() || self.lightbox.is_some() || self.compare.is_some() || self.exclude_dialog.is_some();
         if !modal_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             match self.tab {
                 Tab::Mods => self.mods_sel.clear(),
@@ -3712,6 +3911,7 @@ impl eframe::App for App {
         self.conflicts_window(&ctx);
         self.lightbox_window(&ctx);
         self.compare_window(&ctx, false);
+        self.exclude_window(&ctx, false);
         self.asset_search_window(&ctx);
 
         for a in std::mem::take(&mut self.actions) {
@@ -3857,7 +4057,24 @@ struct AssetNode {
     count: usize,
 }
 
+/// A managed mod's pak shown in the asset explorer, whose assets can be disabled.
+struct PakCtl {
+    key: String,
+    pak: usize,
+    /// Disabled assets, lower-case paths without extension.
+    excluded: HashSet<String>,
+}
+
 impl AssetNode {
+    /// Full stems of every asset below this folder.
+    fn all_full(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.files.iter().map(|(_, _, f)| f.clone()).collect();
+        for d in self.dirs.values() {
+            out.extend(d.all_full());
+        }
+        out
+    }
+
     fn build(stems: &[(String, String)]) -> Self {
         let mut root = Self::default();
         for (s, full) in stems {

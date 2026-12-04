@@ -348,6 +348,8 @@ pub fn install(ctx: &Ctx, shared: &Shared, req: InstallRequest, rep: &Report) ->
                 enabled: true,
                 deployed: None,
                 impact,
+                excluded: vec![],
+                deployed_excluded: vec![],
             });
         }
         file_step(FilePhase::Done { kept, found });
@@ -383,7 +385,16 @@ pub fn install(ctx: &Ctx, shared: &Shared, req: InstallRequest, rep: &Report) ->
                 let found = variants::find_match(&p.name, &prev_paks, |x| &x.name)
                     .or_else(|| variants::find_match(&fname, &prev_paks, |x| &x.name));
                 match found {
-                    Some(old) => p.enabled = old.enabled,
+                    Some(old) => {
+                        p.enabled = old.enabled;
+                        // excluded assets the new version still has
+                        p.excluded = old
+                            .excluded
+                            .iter()
+                            .filter(|x| p.impact.assets.keys().any(|a| stem_of(a).eq_ignore_ascii_case(x)))
+                            .cloned()
+                            .collect();
+                    }
                     None if !all_enabled => {
                         p.enabled = false;
                         unmatched += 1;
@@ -603,6 +614,18 @@ fn remove_if_exists(p: &Path) -> Result<()> {
 
 // ---------------------------------------------------------------- deploy / load order
 
+/// Path in a pak without its extension: `War/Content/UI/Foo.uexp` -> `War/Content/UI/Foo`.
+pub fn stem_of(path: &str) -> &str {
+    match path.rfind('.') {
+        Some(i) if !path[i..].contains('/') => &path[..i],
+        _ => path,
+    }
+}
+
+fn same_set(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().all(|x| b.iter().any(|y| y.eq_ignore_ascii_case(x)))
+}
+
 /// File name in the game folder: `War-WindowsNoEditor_<NNN>_<name>.pak`.
 /// Paks load in alphabetical order and later ones win, so the highest priority mod
 /// (index 0) gets the highest number.
@@ -624,7 +647,10 @@ fn deployed_name(num: usize, pak_name: &str) -> String {
 /// Make the game folder match the state: copy enabled paks with their load order
 /// prefix, rename on reorder, remove disabled ones.
 pub fn deploy(ctx: &Ctx, st: &mut State) -> Result<()> {
-    let dir = ctx.game()?.paks_dir();
+    deploy_to(&ctx.game()?.paks_dir(), st)
+}
+
+fn deploy_to(dir: &Path, st: &mut State) -> Result<()> {
     let n = st.mods.len();
     let mut used = HashSet::new();
     let mut plan: Vec<(usize, usize, Option<String>)> = Vec::new();
@@ -651,6 +677,12 @@ pub fn deploy(ctx: &Ctx, st: &mut State) -> Result<()> {
             continue;
         };
         let src = dir.join(&cur);
+        if !same_set(&p.excluded, &p.deployed_excluded) {
+            // excluded assets changed: write the copy again
+            remove_if_exists(&src)?;
+            p.deployed = None;
+            continue;
+        }
         if desired.as_ref() == Some(&cur) {
             if !src.exists() {
                 p.deployed = None; // removed by someone else: copy again
@@ -685,10 +717,17 @@ pub fn deploy(ctx: &Ctx, st: &mut State) -> Result<()> {
                 bail!("{name} already exists in the game folder and was not installed by this app");
             }
             let tmp = dir.join(format!("{name}.fmm-tmp"));
-            std::fs::copy(&p.stored, &tmp).with_context(|| {
-                format!("cannot copy {} (missing file? reinstall the mod)", p.stored.display())
-            })?;
+            if p.excluded.is_empty() {
+                std::fs::copy(&p.stored, &tmp).with_context(|| {
+                    format!("cannot copy {} (missing file? reinstall the mod)", p.stored.display())
+                })?;
+            } else {
+                let excluded = &p.excluded;
+                pak::write_filtered(&p.stored, &tmp, |e| !excluded.iter().any(|x| x.eq_ignore_ascii_case(stem_of(&e.path))))
+                    .with_context(|| format!("cannot write {name} without its disabled assets"))?;
+            }
             std::fs::rename(&tmp, &dest)?;
+            p.deployed_excluded = p.excluded.clone();
         }
         p.deployed = Some(name.clone());
     }
@@ -1094,6 +1133,8 @@ pub fn import_manual(ctx: &Ctx, shared: &Shared, names: &[String]) -> Result<usi
                 enabled: true,
                 deployed: None,
                 impact: mp.impact.clone(),
+                excluded: vec![],
+                deployed_excluded: vec![],
             }],
             update: None,
             attention: None,
@@ -1204,15 +1245,18 @@ pub fn conflicts(st: &State) -> BTreeMap<String, Vec<Conflict>> {
     let active = st
         .mods
         .iter()
-        .flat_map(|m| m.paks.iter().filter_map(|p| p.deployed.clone().map(|d| (d, &p.impact))))
+        .flat_map(|m| m.paks.iter().filter_map(|p| p.deployed.clone().map(|d| (d, &p.impact, p.excluded.as_slice()))))
         .chain(
             st.manual
                 .iter()
                 .filter(|(_, m)| !m.parked)
-                .map(|(n, m)| (n.clone(), &m.impact)),
+                .map(|(n, m)| (n.clone(), &m.impact, &[][..])),
         );
-    for (name, impact) in active {
+    for (name, impact, excluded) in active {
         for a in impact.assets.keys() {
+            if excluded.iter().any(|x| x.eq_ignore_ascii_case(stem_of(a))) {
+                continue;
+            }
             let stem = asset_stem(a);
             let e = by_asset.entry(stem.to_lowercase()).or_insert_with(|| (stem, vec![]));
             if !e.1.contains(&name) {
@@ -1242,6 +1286,64 @@ pub fn conflicts(st: &State) -> BTreeMap<String, Vec<Conflict>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deploy a real mod pak, disable some of its assets, enable them again.
+    /// `FMM_TEST_PAKS=<Paks dir> cargo test deploy_with_excluded_assets -- --nocapture`
+    #[test]
+    fn deploy_with_excluded_assets() {
+        let Ok(dir) = std::env::var("FMM_TEST_PAKS") else {
+            return;
+        };
+        // the mod pak with the most assets
+        let src = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "pak") && !game::is_base_pak(&game::file_name(p)))
+            .max_by_key(|p| pak::read_index(p).map_or(0, |i| i.entries.len()))
+            .unwrap();
+        let tmp = std::env::temp_dir().join("fmm_deploy_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        let game_dir = tmp.join("paks");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let stored = tmp.join("stored.pak");
+        std::fs::copy(&src, &stored).unwrap();
+        let mut m = installed(&[]);
+        m.paks.push(InstalledPak {
+            from_file: "f".into(),
+            name: "Test.pak".into(),
+            stored: stored.clone(),
+            enabled: true,
+            deployed: None,
+            impact: Impact::from_pak(&stored),
+            excluded: vec![],
+            deployed_excluded: vec![],
+        });
+        let mut st = State { mods: vec![m], ..Default::default() };
+        let deployed = |st: &State| game_dir.join(st.mods[0].paks[0].deployed.clone().unwrap());
+
+        deploy_to(&game_dir, &mut st).unwrap();
+        assert_eq!(std::fs::read(deployed(&st)).unwrap(), std::fs::read(&stored).unwrap());
+
+        let all: Vec<String> = st.mods[0].paks[0].impact.assets.keys().map(|a| stem_of(a).to_string()).collect();
+        let gone = all[0].clone();
+        st.mods[0].paks[0].excluded = vec![gone.clone()];
+        deploy_to(&game_dir, &mut st).unwrap();
+        let idx = pak::read_index(&deployed(&st)).unwrap();
+        assert!(idx.entries.iter().all(|e| !stem_of(&e.path).eq_ignore_ascii_case(&gone)));
+        assert!(!idx.entries.is_empty() || all.iter().all(|s| s == &gone));
+        assert_eq!(st.mods[0].paks[0].deployed_excluded, vec![gone.clone()]);
+        println!("{}: {} -> {} entries without {gone}", game::file_name(&src), Impact::from_pak(&stored).assets.len(), idx.entries.len());
+
+        st.mods[0].paks[0].excluded.clear();
+        deploy_to(&game_dir, &mut st).unwrap();
+        assert_eq!(std::fs::read(deployed(&st)).unwrap(), std::fs::read(&stored).unwrap());
+        assert_eq!(std::fs::read_dir(&game_dir).unwrap().count(), 1);
+
+        st.mods[0].enabled = false;
+        deploy_to(&game_dir, &mut st).unwrap();
+        assert_eq!(std::fs::read_dir(&game_dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn deployed_names() {
