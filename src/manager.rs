@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::config::{Paths, Settings, sanitize, save_json};
 use crate::game::{self, GameInstall, MOD_PREFIX};
-use crate::i18n::tf;
+use crate::i18n::{t, tf};
 use crate::pak;
 use crate::providers::{self, Release, RemoteFile};
 use crate::registry::{ModEntry, VariantDef};
@@ -36,6 +36,49 @@ pub struct Report<'a> {
     pub log: &'a dyn Fn(String),
     /// Overall progress in 0..=1, None = indeterminate.
     pub progress: &'a dyn Fn(Option<f32>),
+    /// Detailed progress of mods and their files, for the downloads panel.
+    pub step: &'a dyn Fn(Step),
+}
+
+/// Detailed progress of installs and updates.
+#[derive(Debug, Clone)]
+pub enum Step {
+    /// Mods about to be processed, in order: (key, name).
+    Queue(Vec<(String, String)>),
+    Mod(String, ModPhase),
+    /// The version being installed and the files of a mod, with their variants.
+    Files(String, String, Vec<FileInfo>),
+    /// A file of a mod (index in the `Files` list).
+    File(String, usize, FilePhase),
+}
+
+#[derive(Debug, Clone)]
+pub enum ModPhase {
+    /// Asking the source what it offers.
+    Fetching,
+    Downloading,
+    /// Extracting done, deploying to the game folder.
+    Installing,
+    Done,
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct FileInfo {
+    pub name: String,
+    pub size: Option<u64>,
+    /// Names of the chosen variants this file belongs to.
+    pub variants: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum FilePhase {
+    Bytes(u64, Option<u64>),
+    Retry { attempt: u32, of: u32, error: String },
+    Extracting,
+    /// Number of paks kept (after variant filtering) out of those in the file.
+    Done { kept: usize, found: usize },
+    Failed(String),
 }
 
 impl Ctx {
@@ -226,27 +269,74 @@ pub fn install(ctx: &Ctx, shared: &Shared, req: InstallRequest, rep: &Report) ->
     let dl_dir = ctx.paths.downloads_dir().join(sanitize(&key));
     let _ = std::fs::remove_dir_all(&dl_dir);
 
+    let infos = files
+        .iter()
+        .map(|f| FileInfo {
+            name: f.name.clone(),
+            size: f.size,
+            variants: chosen
+                .iter()
+                .filter(|v| variants::variant_files(v, std::slice::from_ref(f)).len() == 1)
+                .map(|v| if v.name.is_empty() { v.id.clone() } else { v.name.clone() })
+                .collect(),
+        })
+        .collect();
+    (rep.step)(Step::Files(key.clone(), req.release.version.clone(), infos));
+    (rep.step)(Step::Mod(key.clone(), ModPhase::Downloading));
+
     let mut paks = Vec::new();
     let total = files.len() as f32;
     for (i, f) in files.iter().enumerate() {
         (rep.log)(tf("log.downloading", &[("name", &f.name)]));
-        let progress = |done: u64, size: Option<u64>| {
-            let frac = size.map(|s| done as f32 / s.max(1) as f32).unwrap_or(0.5);
-            (rep.progress)(Some((i as f32 + frac) / total));
+        let file_step = |p: FilePhase| (rep.step)(Step::File(key.clone(), i, p));
+        // a chunk arrives every few milliseconds: report at most ~12 times a second
+        let last = std::cell::Cell::new(None::<std::time::Instant>);
+        let progress = |dl: crate::http::Dl| match dl {
+            crate::http::Dl::Bytes(done, size) => {
+                let finished = size == Some(done);
+                if !finished && last.get().is_some_and(|t| t.elapsed().as_millis() < 80) {
+                    return;
+                }
+                last.set(Some(std::time::Instant::now()));
+                let frac = size.map(|s| done as f32 / s.max(1) as f32).unwrap_or(0.5);
+                (rep.progress)(Some((i as f32 + frac) / total));
+                file_step(FilePhase::Bytes(done, size));
+            }
+            crate::http::Dl::Retry { attempt, of, error } => {
+                (rep.log)(tf(
+                    "log.download_retry",
+                    &[("name", &f.name), ("attempt", &attempt), ("of", &of), ("error", &error)],
+                ));
+                file_step(FilePhase::Retry { attempt, of, error });
+            }
         };
-        let path = provider
-            .download(f, &dl_dir, &progress)
-            .with_context(|| format!("download of {} failed", f.name))?;
-        let extracted = extract_paks(&path, &store.join(format!("{i:02}")))
-            .with_context(|| f.name.to_string())?;
-        if extracted.is_empty() {
-            bail!("{}: no .pak file inside", f.name);
-        }
+        let path = match provider.download(f, &dl_dir, &progress) {
+            Ok(p) => p,
+            Err(e) => {
+                file_step(FilePhase::Failed(format!("{e:#}")));
+                return Err(e.context(format!("download of {} failed", f.name)));
+            }
+        };
+        file_step(FilePhase::Extracting);
+        let extracted = match extract_paks(&path, &store.join(format!("{i:02}"))) {
+            Ok(x) if x.is_empty() => {
+                file_step(FilePhase::Failed(t("dl.no_pak")));
+                bail!("{}: no .pak file inside", f.name);
+            }
+            Ok(x) => x,
+            Err(e) => {
+                file_step(FilePhase::Failed(format!("{e:#}")));
+                return Err(e.context(f.name.to_string()));
+            }
+        };
+        let found = extracted.len();
+        let mut kept = 0;
         for (name, stored) in extracted {
             if !variants::pak_in_variants(&chosen, &f.name, &name) {
                 let _ = std::fs::remove_file(&stored);
                 continue;
             }
+            kept += 1;
             let impact = Impact::from_pak(&stored);
             paks.push(InstalledPak {
                 from_file: f.name.clone(),
@@ -257,12 +347,14 @@ pub fn install(ctx: &Ctx, shared: &Shared, req: InstallRequest, rep: &Report) ->
                 impact,
             });
         }
+        file_step(FilePhase::Done { kept, found });
     }
     let _ = std::fs::remove_dir_all(&dl_dir);
     if paks.is_empty() {
         bail!("the selected variants contain no .pak file");
     }
     (rep.progress)(None);
+    (rep.step)(Step::Mod(key.clone(), ModPhase::Installing));
     let base = load_base(&game).ok();
 
     let mut st = lock(shared);
@@ -722,6 +814,7 @@ pub fn files_for_update<'a>(m: &InstalledMod, entry: &ModEntry, release: &'a Rel
 /// Fails (and flags the mod) when a chosen variant cannot be found anymore.
 pub fn update(ctx: &Ctx, shared: &Shared, key: &str, catalog: &[ModEntry], rep: &Report) -> Result<()> {
     let m = lock(shared).get(key).cloned().context("mod not installed")?;
+    (rep.step)(Step::Mod(key.to_string(), ModPhase::Fetching));
     let entry = entry_for(&m, catalog);
     let release = fetch_release(ctx, &entry)?;
     let (wanted, missing) = files_for_update(&m, &entry, &release);
@@ -1094,7 +1187,7 @@ mod tests {
             client: crate::http::client(),
         };
         let shared: Shared = Default::default();
-        let rep = Report { log: &|s| println!("log: {s}"), progress: &|_| {} };
+        let rep = Report { log: &|s| println!("log: {s}"), progress: &|_| {}, step: &|_| {} };
         let install_local = |file: &str| {
             let entry = ModEntry {
                 id: String::new(),

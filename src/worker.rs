@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use crate::manager::Report;
+use crate::manager::{ModPhase, Report, Step};
 use crate::providers::Release;
 use crate::registry::ModEntry;
 use crate::selfupdate::AppRelease;
@@ -12,6 +12,8 @@ use crate::selfupdate::AppRelease;
 pub enum Event {
     Log(String),
     Progress(u64, Option<f32>),
+    /// Detailed progress of a job that installs or updates mods.
+    Step(u64, Step),
     Catalog(Vec<ModEntry>, Vec<String>),
     Release(String, Result<Release, String>),
     AppUpdate(Option<AppRelease>),
@@ -48,13 +50,27 @@ impl Emitter {
     pub fn progress(&self, p: Option<f32>) {
         self.send(Event::Progress(self.id, p));
     }
+    pub fn step(&self, s: Step) {
+        self.send(Event::Step(self.id, s));
+    }
+    /// Report the end of the work on a mod, passing its result through.
+    pub fn finish<T>(&self, key: &str, r: anyhow::Result<T>) -> anyhow::Result<T> {
+        let phase = match &r {
+            Ok(_) => ModPhase::Done,
+            Err(e) => ModPhase::Failed(format!("{e:#}")),
+        };
+        self.step(Step::Mod(key.to_string(), phase));
+        r
+    }
     /// Run `f` with a [`Report`] bound to this emitter.
     pub fn with_report<R>(&self, f: impl FnOnce(&Report) -> R) -> R {
         let log = |s: String| self.log(s);
         let progress = |p: Option<f32>| self.progress(p);
+        let step = |s: Step| self.step(s);
         f(&Report {
             log: &log,
             progress: &progress,
+            step: &step,
         })
     }
 }

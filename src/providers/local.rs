@@ -53,7 +53,7 @@ impl Provider for Local {
         std::fs::create_dir_all(dir)?;
         let dest = dir.join(sanitize(&file.name));
         let n = std::fs::copy(&self.path, &dest)?;
-        progress(n, Some(n));
+        progress(crate::http::Dl::Bytes(n, Some(n)));
         Ok(dest)
     }
 }

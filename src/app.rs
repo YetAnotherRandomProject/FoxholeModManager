@@ -144,6 +144,7 @@ pub struct App {
     worker: Worker,
     logs: Vec<(String, String, bool)>,
     show_log: bool,
+    downloads: crate::downloads::Downloads,
     tab: Tab,
     search: String,
     filter: BrowseFilter,
@@ -222,6 +223,7 @@ impl App {
             worker: Worker::new(cc.egui_ctx.clone()),
             logs: vec![],
             show_log: false,
+            downloads: Default::default(),
             tab: Tab::Mods,
             search: String::new(),
             filter: BrowseFilter::All,
@@ -493,6 +495,10 @@ impl App {
                         j.progress = p;
                     }
                 }
+                Event::Step(id, s) => {
+                    let label = self.worker.jobs.get(&id).map(|j| j.label.clone()).unwrap_or_default();
+                    self.downloads.apply(id, &label, s);
+                }
                 Event::Catalog(mods, warnings) => {
                     for w in &warnings {
                         self.log(tf("msg.source_list_error", &[("error", w)]), true);
@@ -525,6 +531,7 @@ impl App {
                 Event::Exit => std::process::exit(0),
                 Event::Done(id, r) => {
                     let label = self.worker.jobs.remove(&id).map(|j| j.label).unwrap_or_default();
+                    self.downloads.finish_job(id, r.as_ref().err().map(|e| e.as_str()));
                     match r {
                         Ok(Some(msg)) => self.log(msg, false),
                         Ok(None) => {}
@@ -604,7 +611,9 @@ impl App {
                     replaces: d.replaces,
                 };
                 self.spawn_op(tf("job.installing", &[("name", &name)]), move |ctx, sh, em| {
-                    em.with_report(|rep| manager::install(ctx, sh, req, rep))?;
+                    let key = req.entry.key();
+                    em.step(manager::Step::Queue(vec![(key.clone(), name.clone())]));
+                    em.finish(&key, em.with_report(|rep| manager::install(ctx, sh, req, rep)))?;
                     Ok(Some(tf("msg.installed", &[("name", &name)])))
                 });
                 self.tab = Tab::Mods;
@@ -613,7 +622,8 @@ impl App {
                 let catalog = self.all_entries();
                 let name = lock(&self.shared).get(&key).map(|m| m.name.clone()).unwrap_or_default();
                 self.spawn_op(tf("job.updating", &[("name", &name)]), move |ctx, sh, em| {
-                    em.with_report(|rep| manager::update(ctx, sh, &key, &catalog, rep))?;
+                    em.step(manager::Step::Queue(vec![(key.clone(), name.clone())]));
+                    em.finish(&key, em.with_report(|rep| manager::update(ctx, sh, &key, &catalog, rep)))?;
                     Ok(Some(tf("msg.updated", &[("name", &name)])))
                 });
             }
@@ -628,10 +638,18 @@ impl App {
             }
             Action::UpdateMany(keys) => {
                 let catalog = self.all_entries();
+                let queue: Vec<(String, String)> = {
+                    let st = lock(&self.shared);
+                    keys.iter()
+                        .map(|k| (k.clone(), st.get(k).map(|m| m.name.clone()).unwrap_or_else(|| k.clone())))
+                        .collect()
+                };
                 self.spawn_op(t("job.update_all"), move |ctx, sh, em| {
+                    em.step(manager::Step::Queue(queue));
                     let mut errors = vec![];
                     for k in &keys {
-                        if let Err(e) = em.with_report(|rep| manager::update(ctx, sh, k, &catalog, rep)) {
+                        let r = em.with_report(|rep| manager::update(ctx, sh, k, &catalog, rep));
+                        if let Err(e) = em.finish(k, r) {
                             errors.push(format!("{e:#}"));
                         }
                     }
@@ -773,8 +791,10 @@ impl App {
                 let Some(rel) = self.app_update.clone() else { return };
                 let client = self.client.clone();
                 self.worker.spawn(t("job.app_update"), move |em| {
-                    let progress = |d: u64, total: Option<u64>| {
-                        em.progress(total.map(|t| d as f32 / t.max(1) as f32));
+                    let progress = |dl: crate::http::Dl| {
+                        if let crate::http::Dl::Bytes(d, total) = dl {
+                            em.progress(total.map(|t| d as f32 / t.max(1) as f32));
+                        }
                     };
                     selfupdate::apply(&client, &rel, &progress)?;
                     em.send(Event::Exit);
@@ -870,7 +890,16 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if let Some((_, job)) = self.worker.jobs.iter().next() {
+            if let Some(line) = self.downloads.status_line() {
+                ui.spinner();
+                let r = ui.add(egui::Label::new(&line).sense(egui::Sense::click()));
+                if let Some(p) = self.downloads.overall() {
+                    ui.add(egui::ProgressBar::new(p).desired_width(200.0).show_percentage());
+                }
+                if r.on_hover_text(t("dl.show")).clicked() {
+                    self.downloads.open = !self.downloads.open;
+                }
+            } else if let Some((_, job)) = self.worker.jobs.iter().next() {
                 ui.spinner();
                 ui.label(&job.label);
                 if let Some(p) = job.progress {
@@ -885,6 +914,9 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.toggle_value(&mut self.show_log, t("btn.log"));
+                if !self.downloads.batches.is_empty() {
+                    ui.toggle_value(&mut self.downloads.open, t("dl.title"));
+                }
             });
         });
         if self.show_log {
@@ -2909,6 +2941,20 @@ impl eframe::App for App {
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(14, 6)))
             .show(ui, |ui| self.status_bar(ui));
+        if self.downloads.open && !self.downloads.batches.is_empty() {
+            let retry = egui::Panel::bottom("downloads")
+                .resizable(true)
+                .default_size(260.0)
+                .size_range(120.0..=700.0)
+                .frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(egui::Margin::symmetric(14, 8)))
+                .show(ui, |ui| self.downloads.ui(ui))
+                .inner;
+            for key in retry {
+                if lock(&self.shared).get(&key).is_some() {
+                    self.actions.push(Action::Update(key));
+                }
+            }
+        }
 
         let modal_open = self.confirm.is_some() || self.lightbox.is_some();
         if !modal_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {

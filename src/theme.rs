@@ -211,6 +211,7 @@ pub enum Icon {
     Folder,
     ChevronLeft,
     ChevronRight,
+    ChevronDown,
 }
 
 /// Square icon button, painted with lines.
@@ -247,6 +248,10 @@ pub fn paint_icon(ui: &Ui, r: Rect, icon: Icon, color: Color32) {
         Icon::ChevronRight => {
             p.line_segment([at(0.25, 0.0), at(0.75, 0.5)], Stroke::new(2.5, color));
             p.line_segment([at(0.75, 0.5), at(0.25, 1.0)], Stroke::new(2.5, color));
+        }
+        Icon::ChevronDown => {
+            p.line_segment([at(0.0, 0.25), at(0.5, 0.75)], Stroke::new(2.5, color));
+            p.line_segment([at(0.5, 0.75), at(1.0, 0.25)], Stroke::new(2.5, color));
         }
         Icon::Trash => {
             p.line_segment([at(0.0, 0.15), at(1.0, 0.15)], s);

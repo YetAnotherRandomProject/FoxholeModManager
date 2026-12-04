@@ -300,7 +300,7 @@ mod tests {
             .unwrap_or(&r.files[0])
             .clone();
         let dir = std::env::temp_dir().join("fmm_itch_test");
-        let path = p.download(&small, &dir, &|_, _| {}).unwrap();
+        let path = p.download(&small, &dir, &|_| {}).unwrap();
         println!("downloaded {}", path.display());
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
     }

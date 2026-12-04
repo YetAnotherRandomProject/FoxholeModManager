@@ -3,6 +3,7 @@
 
 mod app;
 mod config;
+mod downloads;
 mod game;
 mod http;
 mod i18n;
