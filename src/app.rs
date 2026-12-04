@@ -96,6 +96,8 @@ struct AddSourceDialog {
 }
 
 enum Action {
+    /// The user looked at the new files / variants of a mod's source.
+    DismissNews(String),
     OpenInstall(ModEntry, bool),
     /// Install from a source, replacing an installed (imported) mod.
     OpenLinkInstall(ModEntry, String),
@@ -412,12 +414,17 @@ impl App {
         let shared = self.shared.clone();
         let catalog = self.all_entries();
         self.worker.spawn(t("job.check_updates"), move |em| {
-            let n = em.with_report(|rep| manager::check_updates(&ctx, &shared, &keys, &catalog, rep));
-            Ok(Some(if n == 0 {
+            let (n, news) = em.with_report(|rep| manager::check_updates(&ctx, &shared, &keys, &catalog, rep));
+            let mut msg = if n == 0 {
                 t("msg.no_updates")
             } else {
                 tf("msg.updates_found", &[("n", &n)])
-            }))
+            };
+            if news > 0 {
+                msg.push(' ');
+                msg.push_str(&tf("msg.news_found", &[("n", &news)]));
+            }
+            Ok(Some(msg))
         });
     }
 
@@ -609,6 +616,7 @@ impl App {
                     files,
                     variants: d.variants.into_iter().collect(),
                     replaces: d.replaces,
+                    mark_seen: true,
                 };
                 self.spawn_op(tf("job.installing", &[("name", &name)]), move |ctx, sh, em| {
                     let key = req.entry.key();
@@ -617,6 +625,12 @@ impl App {
                     Ok(Some(tf("msg.installed", &[("name", &name)])))
                 });
                 self.tab = Tab::Mods;
+            }
+            Action::DismissNews(key) => {
+                if let Some(m) = lock(&self.shared).get_mut(&key) {
+                    manager::dismiss_news(m);
+                }
+                self.save_state();
             }
             Action::Update(key) => {
                 let catalog = self.all_entries();
@@ -951,6 +965,21 @@ impl App {
             if n_updates > 0 && theme::primary(ui, &tf("btn.update_all", &[("n", &n_updates)])).clicked() {
                 self.actions.push(Action::UpdateAll);
             }
+            let with_news: Vec<&InstalledMod> = st.mods.iter().filter(|m| !m.news.is_empty()).collect();
+            if !with_news.is_empty() {
+                let hover = with_news
+                    .iter()
+                    .map(|m| format!("{} : {}", m.name, news_lines(&m.news).join(", ")))
+                    .collect::<Vec<_>>()
+                    .join("
+");
+                let r = theme::chip(ui, &tf("news.summary", &[("n", &with_news.len())]), theme::ACCENT)
+                    .on_hover_text(hover);
+                if r.clicked() {
+                    let keys: Vec<String> = with_news.iter().map(|m| m.key.clone()).collect();
+                    self.select_one(Sel::Mod(keys[0].clone()));
+                }
+            }
             if ui.button(t("btn.add_mod")).clicked() {
                 self.tab = Tab::Browse;
             }
@@ -1192,6 +1221,15 @@ impl App {
         }
         if m.attention.is_some() {
             theme::chip(ui, &t("badge.attention"), theme::WARN);
+        }
+        if !m.news.is_empty() {
+            let hover = news_lines(&m.news).join("\n");
+            if theme::chip(ui, &tf("badge.news", &[("n", &m.news.len())]), theme::ACCENT)
+                .on_hover_text(hover)
+                .clicked()
+            {
+                self.select_one(Sel::Mod(m.key.clone()));
+            }
         }
         if affected > 0 {
             theme::chip(ui, &t("badge.game_changed"), theme::WARN).on_hover_text(t("hint.game_changed"));
@@ -1484,6 +1522,46 @@ impl App {
                     if ui.button(t("btn.choose_variants")).clicked() {
                         self.actions.push(Action::OpenInstall(entry.clone(), true));
                     }
+                });
+            }
+            if !m.news.is_empty() {
+                theme::banner(ui, theme::ACCENT, |ui| {
+                    ui.label(theme::semibold(t("news.title"), 14.0));
+                    if !m.news.variants.is_empty() {
+                        ui.label(theme::weak(t("news.variants")).small());
+                        for v in &m.news.variants {
+                            let desc = entry
+                                .variants
+                                .iter()
+                                .find(|d| d.id == v.id)
+                                .map(|d| d.description.clone())
+                                .unwrap_or_default();
+                            ui.horizontal_wrapped(|ui| {
+                                theme::chip(ui, &t("news.new"), theme::ACCENT);
+                                ui.label(&v.name);
+                                if !desc.is_empty() {
+                                    ui.label(theme::weak(desc).small());
+                                }
+                            });
+                        }
+                    }
+                    if !m.news.files.is_empty() {
+                        ui.label(theme::weak(t("news.files")).small());
+                        for f in &m.news.files {
+                            ui.horizontal_wrapped(|ui| {
+                                theme::chip(ui, &t("news.new"), theme::ACCENT);
+                                ui.label(&f.name);
+                            });
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if theme::primary(ui, &t("news.review")).clicked() {
+                            self.actions.push(Action::OpenInstall(entry.clone(), true));
+                        }
+                        if ui.button(t("news.dismiss")).on_hover_text(t("news.dismiss_hint")).clicked() {
+                            self.actions.push(Action::DismissNews(m.key.clone()));
+                        }
+                    });
                 });
             }
             if m.paks.iter().any(|p| !p.impact.changed.is_empty()) {
@@ -2432,6 +2510,7 @@ impl App {
 
     fn install_window(&mut self, ctx: &egui::Context) {
         let Some(d) = &mut self.install else { return };
+        let news = lock(&self.shared).get(&d.entry.key()).map(|m| m.news.clone()).unwrap_or_default();
         let mut open = true;
         let mut do_install = false;
         let title = if d.reselect { t("install.title_reselect") } else { t("install.title") };
@@ -2479,6 +2558,9 @@ impl App {
                                     if let Some(u) = &f.updated {
                                         ui.label(RichText::new(u).weak().small());
                                     }
+                                    if news.files.iter().any(|n| n.id == f.id) {
+                                        theme::chip(ui, &t("news.new"), theme::ACCENT);
+                                    }
                                 });
                             }
                         } else {
@@ -2515,6 +2597,9 @@ impl App {
                                         }
                                         if !available {
                                             ui.label(RichText::new(t("install.unavailable")).weak().small());
+                                        }
+                                        if news.variants.iter().any(|n| n.id == v.id) {
+                                            theme::chip(ui, &t("news.new"), theme::ACCENT);
                                         }
                                     });
                                     if !v.description.is_empty() {
@@ -3245,6 +3330,15 @@ fn first_line(s: &str) -> &str {
 }
 
 /// Pre-fill the install dialog: previous choices when re-selecting, defaults otherwise.
+/// One line per new variant / file, for tooltips.
+fn news_lines(n: &crate::state::News) -> Vec<String> {
+    n.variants
+        .iter()
+        .map(|v| tf("news.variant_line", &[("name", &v.name)]))
+        .chain(n.files.iter().map(|f| tf("news.file_line", &[("name", &f.name)])))
+        .collect()
+}
+
 fn preselect(d: &mut InstallDialog, rel: &Release, st: &State) {
     if let Some(m) = st.get(&d.entry.key()) {
         d.variants = m.variants.iter().cloned().collect();

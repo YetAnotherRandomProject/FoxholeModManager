@@ -15,7 +15,7 @@ use crate::i18n::{t, tf};
 use crate::pak;
 use crate::providers::{self, Release, RemoteFile};
 use crate::registry::{ModEntry, VariantDef};
-use crate::state::{Impact, InstalledMod, InstalledPak, ManualPak, State, TrackedFile, UpdateInfo};
+use crate::state::{Impact, InstalledMod, InstalledPak, ManualPak, News, SeenFile, State, TrackedFile, UpdateInfo};
 use crate::variants;
 
 pub type Shared = Arc<Mutex<State>>;
@@ -241,6 +241,9 @@ pub struct InstallRequest {
     /// Key of another installed mod this one replaces (an imported local mod being
     /// linked to its real source). It takes that mod's place in the load order.
     pub replaces: Option<String>,
+    /// The user saw every file and variant of the source (install dialog): clears the
+    /// news. False for updates, which keep the news until the user looks at them.
+    pub mark_seen: bool,
 }
 
 pub fn install(ctx: &Ctx, shared: &Shared, req: InstallRequest, rep: &Report) -> Result<()> {
@@ -432,7 +435,32 @@ pub fn install(ctx: &Ctx, shared: &Shared, req: InstallRequest, rep: &Report) ->
         paks,
         update: None,
         attention,
+        seen_files: None,
+        seen_variants: None,
+        news: News::default(),
     };
+    let mut installed = installed;
+    let all_files: Vec<SeenFile> = req.release.files.iter().map(seen_file).collect();
+    let all_variants: Vec<String> = req.entry.variants.iter().map(|v| v.id.clone()).collect();
+    match previous.as_ref().filter(|p| !req.mark_seen && p.seen_files.is_some()) {
+        Some(prev) => {
+            // an update: what the user picked counts as seen, the rest of the news stays
+            let mut seen = prev.seen_files.clone().unwrap_or_default();
+            for f in &files {
+                if !seen.iter().any(|s| s.id == f.id) {
+                    seen.push(seen_file(f));
+                }
+            }
+            installed.news = prev.news.clone();
+            installed.news.files.retain(|n| !files.iter().any(|f| f.id == n.id));
+            installed.seen_files = Some(seen);
+            installed.seen_variants = prev.seen_variants.clone().or(Some(all_variants));
+        }
+        None => {
+            installed.seen_files = Some(all_files);
+            installed.seen_variants = Some(all_variants);
+        }
+    }
 
     // Replace the previous version in place (keeps its load order position).
     let old_files: Vec<PathBuf> = previous
@@ -698,9 +726,17 @@ pub fn uninstall(ctx: &Ctx, shared: &Shared, key: &str) -> Result<()> {
 
 // ---------------------------------------------------------------- updates
 
-/// Check the sources of the given mods. Returns the number of mods with an update.
-pub fn check_updates(ctx: &Ctx, shared: &Shared, keys: &[String], catalog: &[ModEntry], rep: &Report) -> usize {
+/// Check the sources of the given mods. Returns the number of mods with an update and
+/// the number of mods whose source offers new files or variants.
+pub fn check_updates(
+    ctx: &Ctx,
+    shared: &Shared,
+    keys: &[String],
+    catalog: &[ModEntry],
+    rep: &Report,
+) -> (usize, usize) {
     let mut found = 0;
+    let mut with_news = 0;
     for (i, key) in keys.iter().enumerate() {
         (rep.progress)(Some(i as f32 / keys.len().max(1) as f32));
         let Some(m) = lock(shared).get(key).cloned() else {
@@ -737,17 +773,89 @@ pub fn check_updates(ctx: &Ctx, shared: &Shared, keys: &[String], catalog: &[Mod
             found += 1;
             mm.update = Some(UpdateInfo {
                 version: release.version.clone(),
-                release,
+                release: release.clone(),
                 changed_files: changed,
             });
         } else {
             mm.update = None;
         }
         mm.variant_defs = entry.variants.clone();
+        record_news(mm, &entry, &release, &wanted);
+        if !mm.news.is_empty() {
+            with_news += 1;
+        }
         let _ = ctx.save(&st);
     }
     (rep.progress)(None);
-    found
+    (found, with_news)
+}
+
+fn seen_file(f: &RemoteFile) -> SeenFile {
+    SeenFile {
+        id: f.id.clone(),
+        name: f.name.clone(),
+    }
+}
+
+/// Compare what the source offers with what the user has seen, and store the news.
+/// Files are matched by id, then by name without version (`COMPASS v1.3` is not new
+/// after `COMPASS v1.2`, and GitHub gives each release's assets new ids).
+pub fn record_news(m: &mut InstalledMod, entry: &ModEntry, release: &Release, wanted: &[&RemoteFile]) {
+    let Some(seen) = &m.seen_files else {
+        // first check since this was introduced: remember the current state silently
+        m.seen_files = Some(release.files.iter().map(seen_file).collect());
+        m.seen_variants.get_or_insert_with(|| entry.variants.iter().map(|v| v.id.clone()).collect());
+        m.news = News::default();
+        return;
+    };
+    let seen_keys: HashSet<String> = seen
+        .iter()
+        .map(|s| variants::strict_key(&s.name))
+        .chain(m.files.iter().map(|t| variants::strict_key(&t.name)))
+        .filter(|k| !k.is_empty())
+        .collect();
+    let is_seen = |f: &RemoteFile| {
+        seen.iter().any(|s| s.id == f.id)
+            || m.files.iter().any(|t| t.id == f.id)
+            || seen_keys.contains(&variants::strict_key(&f.name))
+            || wanted.iter().any(|w| w.id == f.id)
+    };
+    // with declared variants, only files outside every variant are reported as files
+    let in_a_variant =
+        |f: &RemoteFile| entry.variants.iter().any(|v| !variants::variant_files(v, std::slice::from_ref(f)).is_empty());
+    m.news.files = release
+        .files
+        .iter()
+        .filter(|f| !is_seen(f) && !in_a_variant(f))
+        .map(seen_file)
+        .collect();
+    let seen_variants = m.seen_variants.get_or_insert_with(|| entry.variants.iter().map(|v| v.id.clone()).collect());
+    m.news.variants = entry
+        .variants
+        .iter()
+        .filter(|v| !seen_variants.contains(&v.id))
+        .map(|v| SeenFile {
+            id: v.id.clone(),
+            name: if v.name.is_empty() { v.id.clone() } else { v.name.clone() },
+        })
+        .collect();
+}
+
+/// The user looked at the news of a mod: they are no longer reported.
+pub fn dismiss_news(m: &mut InstalledMod) {
+    let news = std::mem::take(&mut m.news);
+    let seen = m.seen_files.get_or_insert_with(Vec::new);
+    for f in news.files {
+        if !seen.iter().any(|s| s.id == f.id) {
+            seen.push(f);
+        }
+    }
+    let seen_v = m.seen_variants.get_or_insert_with(Vec::new);
+    for v in news.variants {
+        if !seen_v.contains(&v.id) {
+            seen_v.push(v.id);
+        }
+    }
 }
 
 /// The catalog entry for an installed mod (fresh variant definitions), or one rebuilt
@@ -835,6 +943,7 @@ pub fn update(ctx: &Ctx, shared: &Shared, key: &str, catalog: &[ModEntry], rep: 
             files,
             variants: m.variants.clone(),
             replaces: None,
+            mark_seen: false,
         },
         rep,
     )
@@ -975,6 +1084,9 @@ pub fn import_manual(ctx: &Ctx, shared: &Shared, names: &[String]) -> Result<usi
                     fingerprint: f.fingerprint.clone(),
                 })
                 .collect(),
+            seen_files: None,
+            seen_variants: None,
+            news: News::default(),
             paks: vec![InstalledPak {
                 from_file: name.clone(),
                 name: name.clone(),
@@ -1140,6 +1252,99 @@ mod tests {
         assert_eq!(deployed_name(12, "Variant A/My Mod.pak"), "War-WindowsNoEditor_012_My Mod.pak");
     }
 
+    fn rf(id: &str, name: &str) -> RemoteFile {
+        RemoteFile {
+            id: id.into(),
+            name: name.into(),
+            size: None,
+            size_text: None,
+            updated: None,
+            fingerprint: id.into(),
+        }
+    }
+
+    fn installed(files: &[RemoteFile]) -> InstalledMod {
+        InstalledMod {
+            key: "k".into(),
+            name: "Mod".into(),
+            source: crate::registry::SourceRef::Url { url: "https://x".into() },
+            version: "1".into(),
+            installed_at: String::new(),
+            enabled: true,
+            variants: vec![],
+            variant_defs: vec![],
+            files: files
+                .iter()
+                .map(|f| TrackedFile { id: f.id.clone(), name: f.name.clone(), fingerprint: f.fingerprint.clone() })
+                .collect(),
+            paks: vec![],
+            update: None,
+            attention: None,
+            seen_files: None,
+            seen_variants: None,
+            news: News::default(),
+        }
+    }
+
+    fn entry(variants: Vec<VariantDef>) -> ModEntry {
+        ModEntry {
+            id: String::new(),
+            name: "Mod".into(),
+            author: String::new(),
+            description: String::new(),
+            source: crate::registry::SourceRef::Url { url: "https://x".into() },
+            tags: vec![],
+            variants,
+            user: false,
+        }
+    }
+
+    fn rel(files: Vec<RemoteFile>) -> Release {
+        Release { title: None, version: "2".into(), notes: None, files }
+    }
+
+    #[test]
+    fn news_new_files_without_variants() {
+        let v1 = vec![rf("1", "COMPASS v1.2"), rf("2", "FULLPACKAGE v1.2")];
+        let mut m = installed(&v1[..1]);
+        let e = entry(vec![]);
+        // first check: records silently
+        record_news(&mut m, &e, &rel(v1.clone()), &[]);
+        assert!(m.news.is_empty());
+        // renamed versions are not new; a new component is
+        let v2 = vec![rf("10", "COMPASS v1.3"), rf("11", "FULLPACKAGE v1.3"), rf("12", "MINIMAP v1.0")];
+        let wanted = [&v2[0]];
+        record_news(&mut m, &e, &rel(v2.clone()), &wanted);
+        assert_eq!(m.news.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["MINIMAP v1.0"]);
+        // still reported until dismissed
+        record_news(&mut m, &e, &rel(v2.clone()), &wanted);
+        assert_eq!(m.news.len(), 1);
+        dismiss_news(&mut m);
+        record_news(&mut m, &e, &rel(v2.clone()), &wanted);
+        assert!(m.news.is_empty());
+    }
+
+    #[test]
+    fn news_new_variants() {
+        let var = |id: &str, file: &str| VariantDef {
+            id: id.into(),
+            name: id.to_uppercase(),
+            file: Some(file.into()),
+            ..Default::default()
+        };
+        let files = vec![rf("1", "Flags55.pak"), rf("2", "Tanks55.pak")];
+        let mut m = installed(&files[..1]);
+        record_news(&mut m, &entry(vec![var("flags", "flags")]), &rel(files.clone()), &[]);
+        assert!(m.news.is_empty());
+        // the source list now declares a "tanks" variant, and the source has a file outside any variant
+        let mut files2 = files.clone();
+        files2.push(rf("3", "Readme Extras.pak"));
+        let e = entry(vec![var("flags", "flags"), var("tanks", "tanks")]);
+        record_news(&mut m, &e, &rel(files2), &[&files[0]]);
+        assert_eq!(m.news.variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["tanks"]);
+        assert_eq!(m.news.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Readme Extras.pak"]);
+    }
+
     /// End-to-end flow on a fake game folder built from real mod paks.
     /// `FMM_TEST_PAKS=<Foxhole Paks dir> cargo test lifecycle -- --nocapture`
     #[test]
@@ -1201,7 +1406,7 @@ mod tests {
             };
             let release = fetch_release(&ctx, &entry).unwrap();
             let files = release.files.iter().map(|f| f.id.clone()).collect();
-            install(&ctx, &shared, InstallRequest { entry, release, files, variants: vec![], replaces: None }, &rep).unwrap();
+            install(&ctx, &shared, InstallRequest { entry, release, files, variants: vec![], replaces: None, mark_seen: true }, &rep).unwrap();
         };
 
         check_game_impact(&ctx, &shared).unwrap();
@@ -1311,7 +1516,7 @@ mod tests {
         install(
             &ctx,
             &shared,
-            InstallRequest { entry, release, files, variants: vec![], replaces: Some(imported_key.clone()) },
+            InstallRequest { entry, release, files, variants: vec![], replaces: Some(imported_key.clone()), mark_seen: true },
             &rep,
         )
         .unwrap();

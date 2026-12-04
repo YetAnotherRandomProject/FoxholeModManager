@@ -51,6 +51,41 @@ pub struct InstalledMod {
     /// Something needs the user's decision (variant disappeared, new variants...).
     #[serde(default)]
     pub attention: Option<String>,
+    /// Files the source offered when the user last looked at them (None = not recorded
+    /// yet: the next update check records them without reporting anything).
+    #[serde(default)]
+    pub seen_files: Option<Vec<SeenFile>>,
+    /// Variant ids the source list declared when the user last looked at them.
+    #[serde(default)]
+    pub seen_variants: Option<Vec<String>>,
+    /// Files and variants that appeared on the source since then.
+    #[serde(default)]
+    pub news: News,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeenFile {
+    pub id: String,
+    pub name: String,
+}
+
+/// What a source offers that the user has not looked at yet.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct News {
+    /// New files (not part of any declared variant, or of a mod without variants).
+    pub files: Vec<SeenFile>,
+    /// New variants declared by the source list: (id, name).
+    pub variants: Vec<SeenFile>,
+}
+
+impl News {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.variants.is_empty()
+    }
+    pub fn len(&self) -> usize {
+        self.files.len() + self.variants.len()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
