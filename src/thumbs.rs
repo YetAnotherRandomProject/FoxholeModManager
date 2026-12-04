@@ -10,7 +10,8 @@ use crate::texture::{self, Preview};
 /// Assets bigger than this are not read just to find out whether they are textures.
 const MAX_ASSET_SIZE: u64 = 64 * 1024 * 1024;
 
-type Key = (PathBuf, String);
+/// (pak, stem, largest side of the preview)
+type Key = (PathBuf, String, usize);
 
 pub enum Thumb {
     Pending,
@@ -33,9 +34,9 @@ impl Thumbs {
             .name("thumbnails".into())
             .spawn(move || {
                 let mut indexes: HashMap<PathBuf, (std::time::SystemTime, PakIndex)> = HashMap::new();
-                while let Ok((pak, stem)) = req_rx.recv() {
-                    let r = decode(&mut indexes, &pak, &stem);
-                    if res_tx.send(((pak, stem), r)).is_err() {
+                while let Ok((pak, stem, max)) = req_rx.recv() {
+                    let r = decode(&mut indexes, &pak, &stem, max);
+                    if res_tx.send(((pak, stem, max), r)).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -51,7 +52,7 @@ impl Thumbs {
             let thumb = match r {
                 Ok(p) => {
                     let image = egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.rgba);
-                    let name = format!("thumb:{}:{}", key.0.display(), key.1);
+                    let name = format!("thumb:{}:{}:{}", key.0.display(), key.1, key.2);
                     let tex = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
                     let info = format!("{} · {}×{}", p.format, p.full_size.0, p.full_size.1);
                     Thumb::Ready { tex, info }
@@ -64,7 +65,12 @@ impl Thumbs {
 
     /// Preview of the asset `stem` (pak path without extension) of a pak; requested on first use.
     pub fn get(&mut self, pak: &Path, stem: &str) -> &Thumb {
-        let key = (pak.to_path_buf(), stem.to_string());
+        self.get_sized(pak, stem, texture::PREVIEW_MAX)
+    }
+
+    /// Same as [`Thumbs::get`], decoded with its largest side at most `max` pixels.
+    pub fn get_sized(&mut self, pak: &Path, stem: &str, max: usize) -> &Thumb {
+        let key = (pak.to_path_buf(), stem.to_string(), max);
         if !self.cache.contains_key(&key) {
             let _ = self.tx.send(key.clone());
             self.cache.insert(key.clone(), Thumb::Pending);
@@ -73,9 +79,8 @@ impl Thumbs {
     }
 
     /// Forget the previews of a pak (its file changed or was removed).
-    #[allow(dead_code)]
     pub fn forget(&mut self, pak: &Path) {
-        self.cache.retain(|(p, _), _| p != pak);
+        self.cache.retain(|(p, _, _), _| p != pak);
     }
 }
 
@@ -83,6 +88,7 @@ fn decode(
     indexes: &mut HashMap<PathBuf, (std::time::SystemTime, PakIndex)>,
     pak: &Path,
     stem: &str,
+    max: usize,
 ) -> Result<Preview, String> {
     let modified = std::fs::metadata(pak).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
     if indexes.get(pak).is_none_or(|(t, _)| *t != modified) {
@@ -97,5 +103,5 @@ fn decode(
     if main.uncompressed_size > MAX_ASSET_SIZE {
         return Err("too large".into());
     }
-    texture::preview(pak, index, stem).map_err(|e| format!("{e:#}"))
+    texture::preview_sized(pak, index, stem, max).map_err(|e| format!("{e:#}"))
 }

@@ -35,10 +35,15 @@ const OPTIONAL_PAYLOAD: u32 = 0x0800;
 const SIZE_64BIT: u32 = 0x2000;
 
 /// Largest side of the decoded preview.
-const PREVIEW_MAX: usize = 256;
+pub const PREVIEW_MAX: usize = 256;
 
 /// Preview of the texture `stem` (path without extension, as in the pak) of a pak.
 pub fn preview(pak: &Path, index: &PakIndex, stem: &str) -> Result<Preview> {
+    preview_sized(pak, index, stem, PREVIEW_MAX)
+}
+
+/// Same as [`preview`], with the largest side of the result at most `max`.
+pub fn preview_sized(pak: &Path, index: &PakIndex, stem: &str, max: usize) -> Result<Preview> {
     // Split cooks have the export data in .uexp; otherwise everything is in the .uasset.
     let (uexp, uasset_len) = match index.find(&format!("{stem}.uexp")) {
         Some(e) => (
@@ -54,7 +59,7 @@ pub fn preview(pak: &Path, index: &PakIndex, stem: &str) -> Result<Preview> {
         Some(e) => Some(index.read(pak, e)?),
         None => None,
     };
-    decode(&uexp, uasset_len, ubulk.as_deref())
+    decode(&uexp, uasset_len, ubulk.as_deref(), max)
 }
 
 /// Same as [`preview`], reading the pak index first.
@@ -77,7 +82,7 @@ enum Source {
     End,
 }
 
-fn decode(uexp: &[u8], uasset_len: usize, ubulk: Option<&[u8]>) -> Result<Preview> {
+fn decode(uexp: &[u8], uasset_len: usize, ubulk: Option<&[u8]>, max: usize) -> Result<Preview> {
     // The format name also appears in the name table: try the occurrences from the end.
     let candidates = find_pixel_formats(uexp);
     if candidates.is_empty() {
@@ -85,7 +90,7 @@ fn decode(uexp: &[u8], uasset_len: usize, ubulk: Option<&[u8]>) -> Result<Previe
     }
     let mut last_err = None;
     for (pos, format) in candidates.into_iter().rev() {
-        match decode_at(uexp, uasset_len, ubulk, pos, format) {
+        match decode_at(uexp, uasset_len, ubulk, pos, format, max) {
             Ok(p) => return Ok(p),
             Err(e) => last_err = Some(e),
         }
@@ -93,7 +98,14 @@ fn decode(uexp: &[u8], uasset_len: usize, ubulk: Option<&[u8]>) -> Result<Previe
     Err(last_err.unwrap())
 }
 
-fn decode_at(uexp: &[u8], uasset_len: usize, ubulk: Option<&[u8]>, pos: usize, format: String) -> Result<Preview> {
+fn decode_at(
+    uexp: &[u8],
+    uasset_len: usize,
+    ubulk: Option<&[u8]>,
+    pos: usize,
+    format: String,
+    max: usize,
+) -> Result<Preview> {
     let rd = |p: usize| -> Option<i32> { uexp.get(p..p + 4).map(|b| i32::from_le_bytes(b.try_into().unwrap())) };
     let full_w = rd(pos - 12).unwrap_or(0).max(0) as usize;
     let full_h = rd(pos - 8).unwrap_or(0).max(0) as usize;
@@ -181,7 +193,7 @@ fn decode_at(uexp: &[u8], uasset_len: usize, ubulk: Option<&[u8]>, pos: usize, f
     let mip = available
         .iter()
         .rev()
-        .find(|m| m.w.max(m.h) >= PREVIEW_MAX.min(full_w.max(full_h)))
+        .find(|m| m.w.max(m.h) >= max.min(full_w.max(full_h)))
         .or_else(|| available.first())
         .context("no mip data available")?;
     let (off, size, src) = mip.data.unwrap();
@@ -191,7 +203,7 @@ fn decode_at(uexp: &[u8], uasset_len: usize, ubulk: Option<&[u8]>, pos: usize, f
         Source::End => unreachable!("resolved above"),
     };
     let (w, h, rgba) = decode_pixels(&format, bytes, mip.w, mip.h)?;
-    let (width, height, rgba) = downscale(w, h, rgba, PREVIEW_MAX);
+    let (width, height, rgba) = downscale(w, h, rgba, max);
     Ok(Preview {
         width,
         height,

@@ -27,6 +27,8 @@ pub enum Event {
     SourceChecks(std::collections::BTreeMap<String, crate::sourcecheck::Check>),
     /// The game impact check finished: number of affected paks.
     Impact(usize),
+    /// Index of the base game assets, for comparisons.
+    BaseAssets(Result<std::sync::Arc<crate::baseassets::BaseAssets>, String>),
     /// The app must close (self-update started).
     Exit,
     Done(u64, Result<Option<String>, String>),

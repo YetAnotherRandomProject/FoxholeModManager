@@ -15,6 +15,8 @@ use crate::state::{Impact, InstalledMod, State};
 use crate::theme::{self, Icon};
 use crate::thumbs::{Thumb, Thumbs};
 use crate::worker::{Emitter, Event, Worker};
+use crate::baseassets::BaseAssets;
+use std::sync::Arc;
 
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
@@ -53,6 +55,74 @@ struct LinkDialog {
     search: String,
     input: String,
     error: Option<String>,
+}
+
+/// Index of the base game assets, read on first use.
+enum BaseLoad {
+    Idle,
+    Loading,
+    Ready(Arc<BaseAssets>),
+    Failed(String),
+}
+
+/// How an asset of a mod relates to the base game.
+#[derive(Clone)]
+enum BaseMark {
+    /// Not in the base game: the mod adds it.
+    New,
+    /// Replaces an asset of the base game (its pak), with the same content.
+    Same(PathBuf),
+    /// Replaces an asset of the base game (its pak) with different content.
+    Changed(PathBuf),
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum CompareMode {
+    SideBySide,
+    Wipe,
+}
+
+/// One file (.uasset, .uexp...) of the compared asset.
+struct CompareFile {
+    ext: String,
+    mod_size: Option<u64>,
+    base_size: Option<u64>,
+    same: bool,
+}
+
+/// Window comparing the mod's version of an asset with the base game's.
+struct Compare {
+    /// Display path of the asset.
+    title: String,
+    /// Path without extension, as in the paks.
+    stem: String,
+    mod_pak: PathBuf,
+    base_pak: PathBuf,
+    files: Vec<CompareFile>,
+    mode: CompareMode,
+    /// Position of the overlay split, 0..1.
+    wipe: f32,
+    /// Opened from the asset search window (shown there instead of the main window).
+    in_search: bool,
+}
+
+/// Window searching an asset in every installed mod.
+struct AssetSearch {
+    query: String,
+    include_disabled: bool,
+    /// Give the search box the focus on the next frame.
+    focus: bool,
+}
+
+/// A mod (or manual pak) containing an asset that matches the search.
+struct AssetHit {
+    owner: String,
+    sel: Sel,
+    pak: PathBuf,
+    /// Path without extension, as in the pak.
+    full: String,
+    /// File name in the game folder; None = disabled.
+    deployed: Option<String>,
 }
 
 /// Selected item of the "My mods" tab.
@@ -178,6 +248,10 @@ pub struct App {
     thumbs: Thumbs,
     /// Item whose conflicts are shown in the conflicts window.
     conflict_win: Option<Sel>,
+    base_assets: BaseLoad,
+    /// Asset shown in the comparison window.
+    compare: Option<Compare>,
+    asset_search: Option<AssetSearch>,
     show_itch_key: bool,
     new_registry: String,
     game_dir_text: String,
@@ -253,6 +327,9 @@ impl App {
             source_checks,
             thumbs: Thumbs::new(cc.egui_ctx.clone()),
             conflict_win: None,
+            base_assets: BaseLoad::Idle,
+            compare: None,
+            asset_search: None,
             show_itch_key: false,
             new_registry: String::new(),
             impact_affected: 0,
@@ -472,6 +549,7 @@ impl App {
                 self.settings.game_dir = Some(g.root.clone());
                 self.game = Some(g);
                 self.game_error = None;
+                self.reset_base_assets();
                 self.save_settings();
                 self.rescan();
             }
@@ -546,7 +624,23 @@ impl App {
                     };
                     self.media.insert(page, m);
                 }
-                Event::Impact(n) => self.impact_affected = n,
+                Event::Impact(n) => {
+                    self.impact_affected = n;
+                    // a game update changes the base assets
+                    let outdated = match (&self.base_assets, &self.game) {
+                        (BaseLoad::Ready(b), Some(g)) => b.version != g.version_key(),
+                        _ => false,
+                    };
+                    if outdated {
+                        self.reset_base_assets();
+                    }
+                }
+                Event::BaseAssets(r) => {
+                    self.base_assets = match r {
+                        Ok(b) => BaseLoad::Ready(b),
+                        Err(e) => BaseLoad::Failed(e),
+                    };
+                }
                 Event::Exit => std::process::exit(0),
                 Event::Done(id, r) => {
                     let label = self.worker.jobs.remove(&id).map(|j| j.label).unwrap_or_default();
@@ -994,6 +1088,10 @@ impl App {
             }
             if ui.button(t("btn.add_mod")).clicked() {
                 self.tab = Tab::Browse;
+            }
+            if ui.button(t("btn.asset_search")).on_hover_text(t("hint.asset_search")).clicked() {
+                let query = self.asset_search.take().map(|s| s.query).unwrap_or_default();
+                self.asset_search = Some(AssetSearch { query, include_disabled: false, focus: true });
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::icon_button(ui, Icon::Refresh, &t("btn.rescan")).clicked() {
@@ -1966,12 +2064,40 @@ impl App {
             }
             notes.get(&k).cloned()
         };
+        // full stem (lowercase) -> files of the asset in the pak, with their fingerprint
+        let mut files: HashMap<String, Vec<(&String, &String)>> = HashMap::new();
+        for (path, fp) in &imp.assets {
+            let stem = path.rsplit_once('.').map_or(path.as_str(), |(s, _)| s).to_lowercase();
+            files.entry(stem).or_default().push((path, fp));
+        }
+        let base = self.base_index();
+        match &self.base_assets {
+            BaseLoad::Loading => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(theme::weak(t("asset.base_loading")).small());
+                });
+            }
+            BaseLoad::Failed(e) => {
+                ui.label(theme::weak(t("asset.base_failed")).small()).on_hover_text(e);
+            }
+            _ => {}
+        }
+        let mark = |full: &str| -> Option<BaseMark> {
+            let b = base.as_ref()?;
+            let Some(bp) = b.pak_of(full) else { return Some(BaseMark::New) };
+            let same = files
+                .get(&full.to_lowercase())
+                .is_some_and(|fs| fs.iter().all(|(p, fp)| b.file(p).is_some_and(|f| &f.fingerprint == *fp)));
+            let bp = bp.to_path_buf();
+            Some(if same { BaseMark::Same(bp) } else { BaseMark::Changed(bp) })
+        };
         let q = self.asset_filter.trim().to_lowercase();
         if !q.is_empty() {
             let found: Vec<&(String, String)> = stems.iter().filter(|s| s.0.to_lowercase().contains(&q)).collect();
             ui.label(theme::weak(tf("detail.assets", &[("n", &found.len())])).small());
             for (display, full) in found.into_iter().take(300) {
-                self.asset_line(ui, pak, display, full, note(display));
+                self.asset_line(ui, pak, display, display, full, note(display), mark(full));
             }
             return;
         }
@@ -1980,7 +2106,7 @@ impl App {
             .default_open(stems.len() <= 12)
             .show(ui, |ui| {
                 let tree = AssetNode::build(&stems);
-                self.asset_tree(ui, &tree, id, pak, &note);
+                self.asset_tree(ui, &tree, id, pak, &note, &mark);
             });
     }
 
@@ -1991,6 +2117,7 @@ impl App {
         id: &str,
         pak: &std::path::Path,
         note: &dyn Fn(&str) -> Option<(String, Color32)>,
+        mark: &dyn Fn(&str) -> Option<BaseMark>,
     ) {
         for (name, child) in &node.dirs {
             // collapse single-folder chains: UI/Textures/Icons
@@ -2004,22 +2131,31 @@ impl App {
             egui::CollapsingHeader::new(RichText::new(format!("{label}   {}", c.count)).size(13.0))
                 .id_salt((id, &label))
                 .default_open(c.count <= 12)
-                .show(ui, |ui| self.asset_tree(ui, c, id, pak, note));
+                .show(ui, |ui| self.asset_tree(ui, c, id, pak, note, mark));
         }
         for (name, display, full) in &node.files {
-            self.asset_line(ui, pak, name, full, note(display)).on_hover_text(display);
+            self.asset_line(ui, pak, name, display, full, note(display), mark(full)).on_hover_text(display);
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn asset_line(
         &mut self,
         ui: &mut egui::Ui,
         pak: &std::path::Path,
         text: &str,
+        display: &str,
         full: &str,
         note: Option<(String, Color32)>,
+        mark: Option<BaseMark>,
     ) -> egui::Response {
         ui.horizontal(|ui| {
+            // before -> after, when the mod replaces a texture of the game
+            let is_image = matches!(self.thumbs.get(pak, full), Thumb::Ready { .. });
+            if let (true, Some(BaseMark::Changed(bp))) = (is_image, &mark) {
+                self.thumb(ui, bp, full, 40.0, false);
+                ui.label(theme::weak("→"));
+            }
             self.thumb(ui, pak, full, 40.0, false);
             let color = if note.as_ref().is_some_and(|(_, c)| *c == theme::WARN) { theme::WARN } else { theme::TEXT };
             ui.vertical(|ui| {
@@ -2027,11 +2163,437 @@ impl App {
                 if let Some((n, c)) = note {
                     ui.label(RichText::new(n).small().color(c));
                 }
+                ui.horizontal(|ui| {
+                    let base_pak = match &mark {
+                        Some(BaseMark::New) => {
+                            ui.label(RichText::new(t("asset.base_new")).small().color(theme::INFO));
+                            None
+                        }
+                        Some(BaseMark::Same(bp)) => {
+                            ui.label(RichText::new(t("asset.base_same")).small().color(theme::TEXT_WEAK));
+                            Some(bp)
+                        }
+                        Some(BaseMark::Changed(bp)) => {
+                            ui.label(RichText::new(t("asset.base_changed")).small().color(theme::TEXT_WEAK));
+                            Some(bp)
+                        }
+                        None => None,
+                    };
+                    if let Some(bp) = base_pak
+                        && ui.small_button(t("btn.compare")).on_hover_text(t("hint.compare")).clicked()
+                    {
+                        self.open_compare(pak, bp, full, display, false);
+                    }
+                });
                 r
             })
             .inner
         })
         .inner
+    }
+
+    /// Base game asset index; starts reading it on first use.
+    fn base_index(&mut self) -> Option<Arc<BaseAssets>> {
+        match &self.base_assets {
+            BaseLoad::Ready(b) => Some(b.clone()),
+            BaseLoad::Idle => {
+                let g = self.game.clone()?;
+                self.base_assets = BaseLoad::Loading;
+                self.worker.spawn(t("job.base_index"), move |em| {
+                    let r = BaseAssets::load(&g).map(Arc::new).map_err(|e| format!("{e:#}"));
+                    em.send(Event::BaseAssets(r));
+                    Ok(None)
+                });
+                None
+            }
+            BaseLoad::Loading | BaseLoad::Failed(_) => None,
+        }
+    }
+
+    /// The game changed: read its assets again on next use.
+    fn reset_base_assets(&mut self) {
+        if let BaseLoad::Ready(b) = &self.base_assets {
+            for p in b.paks() {
+                self.thumbs.forget(p);
+            }
+        }
+        self.base_assets = BaseLoad::Idle;
+    }
+
+    fn open_compare(
+        &mut self,
+        mod_pak: &std::path::Path,
+        base_pak: &std::path::Path,
+        stem: &str,
+        display: &str,
+        in_search: bool,
+    ) {
+        let BaseLoad::Ready(base) = &self.base_assets else { return };
+        let prefix = format!("{}.", stem.to_lowercase());
+        let ext_of = |path: &str| -> Option<String> {
+            let rest = path.to_lowercase().strip_prefix(&prefix)?.to_string();
+            (!rest.contains('/')).then_some(rest)
+        };
+        // extension -> (size, fingerprint) in the mod
+        let mut mine: BTreeMap<String, (u64, String)> = BTreeMap::new();
+        if let Ok(idx) = crate::pak::read_index(mod_pak) {
+            for e in &idx.entries {
+                if let Some(ext) = ext_of(&e.path) {
+                    mine.insert(ext, (e.uncompressed_size, e.fingerprint()));
+                }
+            }
+        }
+        let mut exts: Vec<String> = mine.keys().cloned().collect();
+        for ext in ["uasset", "uexp", "ubulk", "umap", "uptnl"] {
+            if !exts.iter().any(|e| e == ext) && base.file(&format!("{stem}.{ext}")).is_some() {
+                exts.push(ext.to_string());
+            }
+        }
+        let files = exts
+            .into_iter()
+            .map(|ext| {
+                let b = base.file(&format!("{stem}.{ext}"));
+                let m = mine.get(&ext);
+                CompareFile {
+                    same: matches!((m, b), (Some((_, fp)), Some(b)) if *fp == b.fingerprint),
+                    mod_size: m.map(|(s, _)| *s),
+                    base_size: b.map(|b| b.size),
+                    ext,
+                }
+            })
+            .collect();
+        self.compare = Some(Compare {
+            title: display.to_string(),
+            stem: stem.to_string(),
+            mod_pak: mod_pak.to_path_buf(),
+            base_pak: base_pak.to_path_buf(),
+            files,
+            mode: CompareMode::SideBySide,
+            wipe: 0.5,
+            in_search,
+        });
+    }
+
+    /// Mod version of an asset next to the base game's: images and files.
+    fn compare_window(&mut self, ctx: &egui::Context, in_search: bool) {
+        if self.compare.as_ref().is_none_or(|c| c.in_search != in_search) {
+            return;
+        }
+        let Some(mut c) = self.compare.take() else { return };
+        const SIZE: usize = 1024;
+        let screen = ctx.content_rect();
+        let mut close = false;
+        let r = egui::Modal::new(egui::Id::unique("compare")).show(ctx, |ui| {
+            let width = (screen.width() * 0.86).min(1500.0);
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(theme::display(t("compare.title"), 18.0).color(theme::TEXT));
+                    ui.add(egui::Label::new(RichText::new(&c.title).monospace().size(12.5).color(theme::TEXT_WEAK)).truncate());
+                });
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if theme::icon_button(ui, Icon::Close, &t("detail.close")).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+
+            let mod_thumb = self.thumbs.get_sized(&c.mod_pak, &c.stem, SIZE);
+            let mod_img = match mod_thumb {
+                Thumb::Ready { tex, info } => Some(Some((tex.clone(), info.clone()))),
+                Thumb::None => Some(None),
+                Thumb::Pending => None,
+            };
+            let base_thumb = self.thumbs.get_sized(&c.base_pak, &c.stem, SIZE);
+            let base_img = match base_thumb {
+                Thumb::Ready { tex, info } => Some(Some((tex.clone(), info.clone()))),
+                Thumb::None => Some(None),
+                Thumb::Pending => None,
+            };
+            let images = !matches!((&mod_img, &base_img), (Some(None), Some(None)));
+            let area_h = (screen.height() * 0.86 - 260.0).clamp(180.0, 900.0);
+
+            if images {
+                ui.horizontal(|ui| {
+                    for (mode, key) in [(CompareMode::SideBySide, "compare.side_by_side"), (CompareMode::Wipe, "compare.wipe")] {
+                        if theme::tab(ui, c.mode == mode, &t(key)).clicked() {
+                            c.mode = mode;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                let both = match (&mod_img, &base_img) {
+                    (Some(Some(m)), Some(Some(b))) => Some((m.clone(), b.clone())),
+                    _ => None,
+                };
+                match (c.mode, both) {
+                    (CompareMode::Wipe, Some((m, b))) => {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(width, area_h), Sense::click_and_drag());
+                        checkerboard(ui, rect);
+                        let fit = |tex: &egui::TextureHandle| {
+                            let s = tex.size_vec2();
+                            let k = (rect.width() / s.x).min(rect.height() / s.y);
+                            egui::Rect::from_center_size(rect.center(), s * k)
+                        };
+                        let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            c.wipe = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                        }
+                        let split = rect.left() + rect.width() * c.wipe;
+                        let right = egui::Rect::from_min_max(pos2(split, rect.top()), rect.max);
+                        let left = egui::Rect::from_min_max(rect.min, pos2(split, rect.bottom()));
+                        ui.painter().with_clip_rect(right).image(b.0.id(), fit(&b.0), uv, Color32::WHITE);
+                        ui.painter().with_clip_rect(left).image(m.0.id(), fit(&m.0), uv, Color32::WHITE);
+                        ui.painter().line_segment([pos2(split, rect.top()), pos2(split, rect.bottom())], Stroke::new(2.0, theme::ACCENT));
+                        let label = |pos: egui::Pos2, align: egui::Align2, text: &str| {
+                            let g = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(12.0), Color32::WHITE);
+                            let r = align.anchor_size(pos, g.size()).expand(4.0);
+                            ui.painter().rect_filled(r, CornerRadius::same(2), Color32::from_black_alpha(170));
+                            ui.painter().galley(r.min + vec2(4.0, 4.0), g, Color32::WHITE);
+                        };
+                        label(rect.left_top() + vec2(8.0, 8.0), egui::Align2::LEFT_TOP, &t("compare.mod"));
+                        label(rect.right_top() + vec2(-8.0, 8.0), egui::Align2::RIGHT_TOP, &t("compare.base"));
+                        resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                        ui.label(theme::weak(t("compare.wipe_hint")).small());
+                    }
+                    _ => {
+                        let w = (width - 12.0) / 2.0;
+                        ui.horizontal_top(|ui| {
+                            for (title, img) in [(t("compare.mod"), &mod_img), (t("compare.base"), &base_img)] {
+                                ui.vertical(|ui| {
+                                    ui.set_width(w);
+                                    ui.label(theme::semibold(title, 13.5));
+                                    let (rect, _) = ui.allocate_exact_size(vec2(w, area_h), Sense::hover());
+                                    match img {
+                                        Some(Some((tex, info))) => {
+                                            checkerboard(ui, rect);
+                                            let s = tex.size_vec2();
+                                            let k = (rect.width() / s.x).min(rect.height() / s.y);
+                                            let r = egui::Rect::from_center_size(rect.center(), s * k);
+                                            let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                                            ui.painter().image(tex.id(), r, uv, Color32::WHITE);
+                                            ui.painter().rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, theme::BORDER), StrokeKind::Outside);
+                                            ui.label(theme::weak(info).small());
+                                        }
+                                        Some(None) => {
+                                            ui.painter().rect_filled(rect, CornerRadius::same(2), theme::SURFACE_HI);
+                                            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, t("asset.not_image"), egui::FontId::proportional(13.0), theme::TEXT_WEAK);
+                                        }
+                                        None => {
+                                            ui.painter().rect_filled(rect, CornerRadius::same(2), theme::SURFACE_HI);
+                                            ui.put(egui::Rect::from_center_size(rect.center(), vec2(24.0, 24.0)), egui::Spinner::new());
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
+            } else {
+                ui.label(theme::weak(t("asset.not_image")));
+            }
+
+            ui.add_space(8.0);
+            theme::section(ui, &t("compare.files"));
+            if !c.files.is_empty() && c.files.iter().all(|f| f.same) {
+                ui.label(RichText::new(t("compare.identical")).color(theme::WARN));
+            }
+            egui::Grid::new("compare_files").num_columns(4).spacing([24.0, 4.0]).show(ui, |ui| {
+                ui.label(theme::weak(t("compare.col_file")).small());
+                ui.label(theme::weak(t("compare.mod")).small());
+                ui.label(theme::weak(t("compare.base")).small());
+                ui.label("");
+                ui.end_row();
+                for f in &c.files {
+                    ui.label(RichText::new(format!(".{}", f.ext)).monospace());
+                    ui.label(f.mod_size.map_or_else(|| t("compare.missing"), crate::downloads::size));
+                    ui.label(f.base_size.map_or_else(|| t("compare.missing"), crate::downloads::size));
+                    if f.same {
+                        ui.label(RichText::new(t("compare.same")).color(theme::TEXT_WEAK));
+                    } else if f.mod_size.is_some() && f.base_size.is_some() {
+                        ui.label(RichText::new(t("compare.different")).color(theme::ACCENT));
+                    } else {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if !(close || r.should_close()) {
+            self.compare = Some(c);
+        }
+    }
+
+    /// Mods and manual paks containing assets whose path contains `q` (lowercase),
+    /// by asset: (display stem, hits in load order, the one used in game first).
+    fn search_assets(&self, st: &State, q: &str, include_disabled: bool) -> Vec<(String, Vec<AssetHit>)> {
+        let mut paks: Vec<(String, Sel, PathBuf, Option<String>, &Impact)> = vec![];
+        for m in &st.mods {
+            for p in &m.paks {
+                if p.deployed.is_some() || include_disabled {
+                    paks.push((m.name.clone(), Sel::Mod(m.key.clone()), p.stored.clone(), p.deployed.clone(), &p.impact));
+                }
+            }
+        }
+        for (name, mp) in &st.manual {
+            if (!mp.parked || include_disabled)
+                && let Some(pak) = self.pak_file(st, name)
+            {
+                let deployed = (!mp.parked).then(|| name.clone());
+                paks.push((name.clone(), Sel::Manual(name.clone()), pak, deployed, &mp.impact));
+            }
+        }
+        // lowercase display stem -> (display stem, hits)
+        let mut by_asset: BTreeMap<String, (String, Vec<AssetHit>)> = BTreeMap::new();
+        for (owner, sel, pak, deployed, imp) in paks {
+            for a in imp.assets.keys() {
+                let display = manager::asset_stem(a);
+                if !display.to_lowercase().contains(q) {
+                    continue;
+                }
+                let e = by_asset.entry(display.to_lowercase()).or_insert_with(|| (display.clone(), vec![]));
+                if e.1.iter().any(|h| h.pak == pak) {
+                    continue; // another file (.uexp...) of the same asset
+                }
+                let full = a.rsplit_once('.').map_or(a.as_str(), |(s, _)| s).to_string();
+                e.1.push(AssetHit { owner: owner.clone(), sel: sel.clone(), pak: pak.clone(), full, deployed: deployed.clone() });
+            }
+        }
+        let mut out: Vec<(String, Vec<AssetHit>)> = by_asset.into_values().collect();
+        for (_, hits) in &mut out {
+            // the game loads the paks by name: the last one wins
+            hits.sort_by(|a, b| match (&a.deployed, &b.deployed) {
+                (Some(x), Some(y)) => y.to_lowercase().cmp(&x.to_lowercase()),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.owner.cmp(&b.owner),
+            });
+        }
+        out
+    }
+
+    /// Search an asset in every installed mod: which mods touch it, which one is used.
+    fn asset_search_window(&mut self, ctx: &egui::Context) {
+        let Some(mut search) = self.asset_search.take() else { return };
+        const MAX: usize = 200;
+        let st = lock(&self.shared).clone();
+        let q = search.query.trim().to_lowercase();
+        let results = if q.chars().count() >= 2 { self.search_assets(&st, &q, search.include_disabled) } else { vec![] };
+        let base = self.base_index();
+        let builder = egui::ViewportBuilder::default()
+            .with_title(t("asearch.title"))
+            .with_inner_size([960.0, 720.0])
+            .with_min_inner_size([560.0, 380.0]);
+        let close = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("asset_search_window"), builder, |ui, _| {
+            let vctx = ui.ctx().clone();
+            let frame = egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(16));
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+                ui.label(theme::display(t("asearch.title"), 20.0).color(theme::TEXT));
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut search.query)
+                            .hint_text(t("asearch.hint"))
+                            .desired_width(420.0),
+                    );
+                    if search.focus {
+                        r.request_focus();
+                        search.focus = false;
+                    }
+                    if !search.query.is_empty() && theme::icon_button(ui, Icon::Close, "").clicked() {
+                        search.query.clear();
+                    }
+                    ui.checkbox(&mut search.include_disabled, t("asearch.include_disabled"));
+                });
+                if q.chars().count() < 2 {
+                    ui.add_space(8.0);
+                    ui.label(theme::weak(t("asearch.empty_query")));
+                    return;
+                }
+                if results.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(theme::weak(t("asearch.none")));
+                    return;
+                }
+                // per mod: number of matching assets
+                let mut per_mod: BTreeMap<String, (Sel, usize)> = BTreeMap::new();
+                for (_, hits) in &results {
+                    for h in hits {
+                        per_mod.entry(h.owner.clone()).or_insert_with(|| (h.sel.clone(), 0)).1 += 1;
+                    }
+                }
+                ui.label(theme::weak(tf("asearch.summary", &[("n", &results.len()), ("m", &per_mod.len())])));
+                ui.horizontal_wrapped(|ui| {
+                    for (owner, (sel, n)) in &per_mod {
+                        if theme::chip(ui, &format!("{owner}  {n}"), theme::ACCENT).on_hover_text(t("asearch.open")).clicked() {
+                            self.select_one(sel.clone());
+                            self.tab = Tab::Mods;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    for (display, hits) in results.iter().take(MAX) {
+                        theme::card().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let used = hits.first().filter(|h| h.deployed.is_some()).map(|h| h.owner.clone());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(display).monospace().size(12.5));
+                                let first = &hits[0];
+                                match base.as_ref().map(|b| b.pak_of(&first.full)) {
+                                    Some(Some(bp)) => {
+                                        ui.label(RichText::new(t("asset.base_changed")).small().color(theme::TEXT_WEAK));
+                                        let bp = bp.to_path_buf();
+                                        if ui.small_button(t("btn.compare")).on_hover_text(t("hint.compare")).clicked() {
+                                            self.open_compare(&first.pak, &bp, &first.full, display, true);
+                                        }
+                                    }
+                                    Some(None) => {
+                                        ui.label(RichText::new(t("asset.base_new")).small().color(theme::INFO));
+                                    }
+                                    None => {}
+                                }
+                            });
+                            for (hi, h) in hits.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let is_used = hi == 0 && h.deployed.is_some();
+                                    self.thumb(ui, &h.pak, &h.full, 48.0, is_used);
+                                    ui.vertical(|ui| {
+                                        if ui.link(&h.owner).on_hover_text(t("asearch.open")).clicked() {
+                                            self.select_one(h.sel.clone());
+                                            self.tab = Tab::Mods;
+                                        }
+                                        let (text, color) = if h.deployed.is_none() {
+                                            (t("asearch.disabled"), theme::TEXT_WEAK)
+                                        } else if is_used {
+                                            (t("conflict.in_use"), theme::OK)
+                                        } else {
+                                            let other = used.clone().unwrap_or_default();
+                                            (tf("asearch.overridden", &[("other", &other)]), theme::WARN)
+                                        };
+                                        ui.label(RichText::new(text).small().color(color));
+                                    });
+                                });
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                    if results.len() > MAX {
+                        ui.label(theme::weak(tf("detail.assets_more", &[("n", &(results.len() - MAX))])));
+                    }
+                });
+            });
+            self.compare_window(&vctx, true);
+            let compare_open = self.compare.is_some();
+            ui.input(|i| i.viewport().close_requested() || (!compare_open && i.key_pressed(egui::Key::Escape)))
+        });
+        if close {
+            if self.compare.as_ref().is_some_and(|c| c.in_search) {
+                self.compare = None;
+            }
+        } else {
+            self.asset_search = Some(search);
+        }
     }
 
     // ------------------------------------------------------------ images
@@ -3107,7 +3669,7 @@ impl eframe::App for App {
             }
         }
 
-        let modal_open = self.confirm.is_some() || self.lightbox.is_some();
+        let modal_open = self.confirm.is_some() || self.lightbox.is_some() || self.compare.is_some();
         if !modal_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             match self.tab {
                 Tab::Mods => self.mods_sel.clear(),
@@ -3149,6 +3711,8 @@ impl eframe::App for App {
         self.confirm_window(&ctx);
         self.conflicts_window(&ctx);
         self.lightbox_window(&ctx);
+        self.compare_window(&ctx, false);
+        self.asset_search_window(&ctx);
 
         for a in std::mem::take(&mut self.actions) {
             self.handle(a);
