@@ -171,6 +171,8 @@ pub struct App {
     /// Full-size image viewer: images of the gallery and the one shown.
     lightbox: Option<(Vec<PathBuf>, usize)>,
     media: HashMap<String, Media>,
+    /// Files offered by sources looked at in "Browse" (None = being fetched).
+    browse_files: HashMap<String, Option<Result<Release, String>>>,
     /// Which sources offer at least one usable mod file (cached background check).
     source_checks: BTreeMap<String, crate::sourcecheck::Check>,
     thumbs: Thumbs,
@@ -247,6 +249,7 @@ impl App {
             gallery_idx: 0,
             lightbox: None,
             media: HashMap::new(),
+            browse_files: HashMap::new(),
             source_checks,
             thumbs: Thumbs::new(cc.egui_ctx.clone()),
             conflict_win: None,
@@ -516,6 +519,14 @@ impl App {
                     self.check_sources();
                 }
                 Event::Release(key, r) => {
+                    if let Ok(rel) = &r {
+                        let files = rel.files.len();
+                        let checked = chrono::Utc::now().timestamp();
+                        self.source_checks.insert(key.clone(), crate::sourcecheck::Check { checked, files });
+                    }
+                    if self.browse_files.contains_key(&key) {
+                        self.browse_files.insert(key.clone(), Some(r.clone()));
+                    }
                     if let Some(d) = &mut self.install
                         && d.entry.key() == key {
                             if let Ok(rel) = &r {
@@ -2252,6 +2263,9 @@ impl App {
                     }
                     if !e.variants.is_empty() {
                         theme::chip(ui, &tf("browse.variants", &[("n", &e.variants.len())]), theme::TEXT_WEAK);
+                    } else if let Some(c) = self.source_checks.get(&key).filter(|c| c.files > 1) {
+                        theme::chip(ui, &tf("browse.files", &[("n", &c.files)]), theme::TEXT_WEAK)
+                            .on_hover_text(t("hint.browse_files"));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if inst {
@@ -2334,6 +2348,9 @@ impl App {
             if let SourceRef::Itch { url } = &e.source {
                 self.gallery(ui, url);
             }
+            if e.variants.is_empty() {
+                self.browse_files_ui(ui, &e);
+            }
             if !e.variants.is_empty() {
                 theme::section(ui, &t("detail.variants"));
                 for v in &e.variants {
@@ -2353,6 +2370,54 @@ impl App {
             }
         });
     }
+    /// Files offered by a source without declared variants (fetched when first shown).
+    fn browse_files_ui(&mut self, ui: &mut egui::Ui, e: &ModEntry) {
+        let key = e.key();
+        if !self.browse_files.contains_key(&key) {
+            self.browse_files.insert(key.clone(), None);
+            self.fetch_release(e.clone());
+        }
+        match self.browse_files.get(&key).cloned().flatten() {
+            None => {
+                theme::section(ui, &t("detail.files"));
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(theme::weak(t("install.loading")));
+                });
+            }
+            Some(Err(err)) => {
+                theme::section(ui, &t("detail.files"));
+                ui.label(RichText::new(first_line(&err)).color(theme::WARN)).on_hover_text(err);
+            }
+            Some(Ok(rel)) => {
+                theme::section(ui, &tf("detail.source_files", &[("n", &rel.files.len())]));
+                if rel.files.is_empty() {
+                    ui.label(RichText::new(t("install.no_valid_files")).color(theme::WARN));
+                }
+                if rel.files.len() > 1 {
+                    ui.label(theme::weak(t("hint.browse_files")).small());
+                }
+                for f in &rel.files {
+                    theme::card().show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(theme::semibold(&f.name, 13.5)).truncate());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if let Some(u) = &f.updated {
+                                    ui.label(theme::weak(u).small());
+                                }
+                                let size = f.size_label();
+                                if !size.is_empty() {
+                                    ui.label(theme::weak(size));
+                                }
+                            });
+                        });
+                    });
+                }
+            }
+        }
+    }
+
     fn settings_tab(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width(820.0);
