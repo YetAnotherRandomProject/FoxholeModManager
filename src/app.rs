@@ -205,6 +205,7 @@ impl App {
         };
 
         theme::install(&cc.egui_ctx);
+        crate::titlebar::apply(cc);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let catalog = registry::cached(&paths, &registry_urls(&settings));
         let source_checks = crate::sourcecheck::load(&paths);

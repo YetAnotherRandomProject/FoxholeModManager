@@ -18,6 +18,7 @@ mod state;
 mod texture;
 mod thumbs;
 mod theme;
+mod titlebar;
 mod variants;
 mod worker;
 
